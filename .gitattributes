@@ -1,0 +1,2 @@
+# keep files byte-exact (Python must stay LF, C#/PowerShell keep their BOM)
+* -text

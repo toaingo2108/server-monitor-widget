@@ -1,0 +1,8 @@
+# build output (published as GitHub Release assets, not committed)
+src/windows/out/
+dist/*/Windows/
+dist/*/Ubuntu/
+*.zip
+# local design notes
+SPEC.md
+UPDATE_SPEC.md
