@@ -1030,7 +1030,8 @@ def top_bar_error():
 SHELL_RESTART_STAMP = Path.home() / ".cache" / "gnome-widgets-shell-restart"
 
 
-def set_top_bar(on):    """Returns None on success, else an error message."""
+def set_top_bar(on):
+    """Returns None on success, else an error message."""
     s = shell_settings()
     if s is None:
         return "Không tìm thấy GNOME Shell trên máy này."
