@@ -190,6 +190,7 @@ EXT_FILES = {
 .smw-chart-head { spacing: 6px; }
 .smw-link { padding: 0; border-radius: 4px; }
 .smw-link:hover { background-color: rgba(255,255,255,0.08); }
+.smw-toggle { padding: 3px 4px; }
 """,
     "extension.js": r"""import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
@@ -430,8 +431,27 @@ function markup(text, cls) {
     return l;
 }
 
-function charts(st) {
-    const now = Date.now() / 1000, t0 = now - HIST_S;
+// collapsed server row: CPU / RAM / fullest disk, or the problem
+function summaryMarkup(st, th) {
+    const d = st.data;
+    if (st.error) {
+        const e = String(st.error);
+        return `<span foreground="${RED}">${esc(e.length > 26 ? e.slice(0, 25) + '…' : e)}</span>`;
+    }
+    if (!d) return 'Chưa kiểm tra';
+    const v = (name, pct, thr) => {
+        pct = Number(pct) || 0;
+        const c = pct >= 75 ? barColor(pct, thr) : '#ffffff';
+        return `${name} <span foreground="${c}"><b>${Math.round(pct)}%</b></span>`;
+    };
+    const disk = Math.max(0, ...(d.disks || []).map(k => Number(k.pct) || 0));
+    const parts = [v('CPU', d.cpu, th.cpu)];
+    if (d.mem && d.mem.total) parts.push(v('RAM', d.mem.pct, th.ram));
+    if ((d.disks || []).length) parts.push(v('Disk', disk, th.disk));
+    return parts.join('  ');
+}
+
+function charts(st) {    const now = Date.now() / 1000, t0 = now - HIST_S;
     const rows = (Array.isArray(st.history) ? st.history : [])
         .filter(r => Array.isArray(r) && r.length >= 5 && Number(r[0]) >= t0);
     const segs = segments(rows, 3 * (st.interval || 30));
@@ -561,11 +581,19 @@ class ServerMonitorIndicator extends PanelMenu.Button {
         const th = st.thresholds || {cpu: 90, ram: 90, disk: 90};
         const box = new St.BoxLayout({vertical: true, style_class: 'smw-srv', width: CARD_W});
         const head = new St.BoxLayout({style_class: 'smw-srv-head'});
+        // one-line summary; click it to open / close this server's details (one open at a time)
+        const row = new St.BoxLayout({style: 'spacing: 6px;'});
         const dot = label('●', 'smw-dim');
         dot.set_style(`color: ${st.dot === 'green' ? GREEN : st.dot === 'red' ? RED : GREY}; font-size: 0.8em;`);
-        head.add_child(dot);
-        head.add_child(label(sv.name, 'smw-srv-name'));
-        head.add_child(label(sv.target, 'smw-dim', {x_expand: true}));
+        row.add_child(dot);
+        row.add_child(label(sv.name, 'smw-srv-name'));
+        row.add_child(markup(summaryMarkup(st, th), 'smw-dim'));
+        row.get_last_child().x_expand = true;
+        const chev = label('▸', 'smw-dim');
+        row.add_child(chev);
+        const toggle = new St.Button({child: row, style_class: 'smw-link smw-toggle', x_expand: true});
+        toggle.connect('clicked', () => this._toggle(sv.id));
+        head.add_child(toggle);
         // "☰": the widget's window to manage this server's services and containers
         const manage = new St.Button({label: '☰', style_class: 'smw-term', y_align: Clutter.ActorAlign.CENTER});
         manage.connect('clicked', () => this._manage(sv));
@@ -578,31 +606,33 @@ class ServerMonitorIndicator extends PanelMenu.Button {
         });
         head.add_child(term);
         box.add_child(head);
+        const body = new St.BoxLayout({vertical: true});
+        body.add_child(label(sv.target, 'smw-dim', {width: CARD_W}));
 
         const d = st.data;
         if (d) {
             const load = Array.isArray(d.load) && d.load.length ? Number(d.load[0]).toFixed(2) : '?';
-            box.add_child(this._bar('CPU', d.cpu, `load ${load} · ${d.cpus || '?'} CPU`, th.cpu));
+            body.add_child(this._bar('CPU', d.cpu, `load ${load} · ${d.cpus || '?'} CPU`, th.cpu));
             if (d.mem && d.mem.total)
-                box.add_child(this._bar('RAM', d.mem.pct, fmtSize(d.mem.used, d.mem.total), th.ram));
+                body.add_child(this._bar('RAM', d.mem.pct, fmtSize(d.mem.used, d.mem.total), th.ram));
             for (const k of d.disks || [])
-                box.add_child(this._bar(`Disk ${k.mount}`, k.pct, fmtSize(k.used, k.total), th.disk));
-            box.add_child(charts(st));
+                body.add_child(this._bar(`Disk ${k.mount}`, k.pct, fmtSize(k.used, k.total), th.disk));
+            body.add_child(charts(st));
             const parts = [`↓ ${fmtRate(d.rx)}  ↑ ${fmtRate(d.tx)}`, `Uptime ${fmtUptime(d.uptime)}`];
             if (d.os) parts.push(d.os);
-            box.add_child(label(parts.join(' · '), 'smw-dim', {width: CARD_W}));
+            body.add_child(label(parts.join(' · '), 'smw-dim', {width: CARD_W}));
             if (Array.isArray(d.services) && d.services.length) {
                 const chips = d.services.map(x =>
                     `<span foreground="${x.state === 'active' ? GREEN : RED}">●</span> ${esc(x.name)}`);
-                box.add_child(this._link(markupLabel(chips.join('    '), 'smw-text'), sv));
+                body.add_child(this._link(markupLabel(chips.join('    '), 'smw-text'), sv));
             }
             if (d.docker) {
                 if (d.docker.error) {
-                    box.add_child(this._link(markupLabel(`<span foreground="${RED}">${esc(d.docker.error)}</span>`, 'smw-text'), sv));
+                    body.add_child(this._link(markupLabel(`<span foreground="${RED}">${esc(d.docker.error)}</span>`, 'smw-text'), sv));
                 } else {
                     const cts = d.docker.containers || [];
                     if (!cts.length) {
-                        box.add_child(this._link(markupLabel('Docker: 0 container', 'smw-text'), sv));
+                        body.add_child(this._link(markupLabel('Docker: 0 container', 'smw-text'), sv));
                     } else {
                         const down = cts.filter(c => c.state !== 'running').map(c => c.name);
                         let m = `Docker: ${cts.length - down.length}/${cts.length} đang chạy`;
@@ -612,7 +642,7 @@ class ServerMonitorIndicator extends PanelMenu.Button {
                         } else {
                             m = esc(m);
                         }
-                        box.add_child(this._link(markupLabel(m, 'smw-text'), sv));
+                        body.add_child(this._link(markupLabel(m, 'smw-text'), sv));
                     }
                 }
             }
@@ -629,21 +659,44 @@ class ServerMonitorIndicator extends PanelMenu.Button {
         } else {
             note = st.missingHost ? 'Chưa nhập Host: bấm "Cài đặt"' : 'Chưa kiểm tra';
         }
-        box.add_child(label(note, cls, {width: CARD_W}));
+        body.add_child(label(note, cls, {width: CARD_W}));
         if (st.errorKind === 'auth') {
             const b = new St.Button({label: 'Thiết lập SSH key', style_class: 'smw-pill', x_align: Clutter.ActorAlign.START});
             b.connect('clicked', () => {
                 this.menu.close();
                 this._ext.openWidget(`setup:${sv.id}`);
             });
-            box.add_child(b);
+            body.add_child(b);
         }
+        box.add_child(body);
+        this._rows[sv.id] = {body, chev};
+        this._show(sv.id, sv.id === this._open);
         return box;
+    }
+
+    _show(id, on) {
+        const r = this._rows[id];
+        if (!r) return;
+        r.body.visible = on;
+        r.chev.text = on ? '▾' : '▸';
+    }
+
+    _toggle(id) {
+        const next = this._open === id ? null : id;
+        for (const k of Object.keys(this._rows)) this._show(k, k === next);
+        this._open = next;
     }
 
     _buildMenu() {
         this.menu.removeAll();
-        this._card(label('Server status', 'smw-title'));
+        this._rows = {};
+        // which server starts open: the only one, else the one already open, else the first with a problem
+        const ids = this._servers.map(s => s.id);
+        if (this._servers.length === 1) this._open = ids[0];
+        else if (this._open === undefined || (this._open !== null && !ids.includes(this._open))) {
+            const bad = this._servers.find(s => s.st.dot === 'red');
+            this._open = bad ? bad.id : null;
+        }        this._card(label('Server status', 'smw-title'));
         if (!this._servers.length)
             this._card(label('Chưa có server nào. Bấm "Cài đặt" để thêm.', 'smw-dim'));
         // servers go in a scroll view so a long list never runs off the screen
