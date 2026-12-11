@@ -979,6 +979,40 @@ def top_bar_running():
         return False
 
 
+def raise_window(w):
+    """Bring a window up front and focus it. Opened from the top bar while the widget runs hidden,
+    GNOME (X11) would otherwise keep it behind the active window: the widget has no recent user
+    input, so its focus request looks stale. Asking with the X server's current time fixes that."""
+    if w is None:
+        return False
+    try:
+        w.show()
+        ts = 0
+        gw = w.get_window()
+        if gw is not None and type(gw).__name__.startswith("X11"):
+            try:
+                gi.require_version("GdkX11", "3.0")
+                from gi.repository import GdkX11
+                ts = GdkX11.x11_get_server_time(gw)
+            except Exception:
+                ts = 0
+        if ts:
+            w.present_with_time(ts)
+        else:
+            w.present()
+    except Exception:
+        pass
+    return False
+
+
+def raise_new_windows(before):
+    for w in Gtk.Window.list_toplevels():
+        if (w.get_visible() and id(w) not in before
+                and w.get_window_type() == Gtk.WindowType.TOPLEVEL):
+            raise_window(w)
+    return False
+
+
 def top_bar_error():
     """The error GNOME recorded when loading the extension (state ERROR), or ""."""
     try:
@@ -2019,6 +2053,9 @@ class Widget(Gtk.Window):
     def info(self, text, parent=None):
         d = Gtk.MessageDialog(transient_for=parent or self.dialog_parent(), modal=True, message_type=Gtk.MessageType.INFO,
                               buttons=Gtk.ButtonsType.OK, text=text)
+        d.set_keep_above(True)
+        d.set_position(Gtk.WindowPosition.CENTER)
+        d.connect("map", lambda w: GLib.idle_add(raise_window, w))
         d.run()
         d.destroy()
 
@@ -2269,7 +2306,7 @@ class Widget(Gtk.Window):
             self.check_updates(manual=True)   # opens this dialog again once a newer version is found
             return False
         if self.update_dialog:
-            self.update_dialog.present()
+            raise_window(self.update_dialog)
             return False
         info = self.update_info
         d = Gtk.Dialog(title=f"Cập nhật {APP_TITLE}", transient_for=self.dialog_parent(), modal=False)
@@ -2306,6 +2343,7 @@ class Widget(Gtk.Window):
         d.connect("destroy", self.on_update_dialog_destroy)
         d.show_all()
         page_btn.hide()
+        GLib.idle_add(raise_window, d)
         self.update_dialog, self.update_status, self.update_page_btn = d, status, page_btn
         return False
 
@@ -2585,6 +2623,9 @@ class Widget(Gtk.Window):
             cmd_file.unlink()
         except OSError:
             cmd = ""
+        before = {id(w) for w in Gtk.Window.list_toplevels() if w.get_visible()}
+        # windows this opens must come up front (see raise_window)
+        GLib.timeout_add(150, raise_new_windows, before)
         try:
             self.run_command(cmd)
         except Exception as e:
@@ -2614,7 +2655,7 @@ class Widget(Gtk.Window):
                 self.open_manage(s)
         else:
             self.show_all()
-            self.present()
+            raise_window(self)
         return False
 
     def server_by_id(self, sid):
@@ -2684,7 +2725,7 @@ class Widget(Gtk.Window):
             w = self.manage_wins[s.id] = ManageWindow(self, s)
         else:
             w.refresh()
-        w.present()
+        raise_window(w)
         return False
 
     def refresh_manage(self, s):
@@ -2827,7 +2868,7 @@ class Widget(Gtk.Window):
     # ----- settings window -----
     def open_settings(self):
         if self.settings_win is not None:
-            self.settings_win.present()
+            raise_window(self.settings_win)
             return
         w = Gtk.Window(title="Cài đặt server - Server Monitor Widget")
         w.set_default_size(620, -1)
@@ -4022,7 +4063,8 @@ def main():
             if waiting:
                 time.sleep(0.1)
     if not got:
-        if background or not take_over(lock, my_version):
+        # an update hands over even when hidden: the old copy may not have exited in time
+        if (background and not waiting) or not take_over(lock, my_version):
             sys.exit(0)
     try:
         VERSION_FILE.write_text(my_version, encoding="utf-8")
@@ -4056,6 +4098,9 @@ def main():
         GLib.timeout_add(2500, w.check_top_bar)
     if "--updated" in sys.argv[1:]:
         GLib.timeout_add_seconds(2, lambda: send_notification(APP_TITLE, f"Đã cập nhật lên {APP_VERSION}.") or False)
+        if background:
+            # hidden (top bar in use): still offer to load the updated top-bar code
+            GLib.timeout_add(2500, w.check_top_bar)
     try:
         Gtk.main()
     finally:
