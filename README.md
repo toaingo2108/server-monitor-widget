@@ -19,6 +19,7 @@ Widget nhỏ trên desktop theo dõi tình trạng các **Ubuntu / Linux server*
 ## Widget hiển thị
 - Mỗi server: chấm trạng thái (xanh = ổn, đỏ = mất kết nối / có sự cố), thanh **CPU**, **RAM**, **ổ đĩa**; tốc độ mạng, uptime, hệ điều hành; dịch vụ (xanh/đỏ); Docker (bao nhiêu container đang chạy, container nào dừng).
 - **Biểu đồ 60 phút** dưới mỗi server: CPU và RAM (xanh dương, tím), mạng ↓↑. Rê chuột lên biểu đồ để xem số liệu từng thời điểm (trên Windows và widget Ubuntu).
+- **Nhiều server** tự xếp thành lưới ngang (2 server → 2 cột, 5 → 3 cột, 10 → 4 cột, không vượt bề ngang màn hình). Đổi số cột ở **⚙ → Bố cục** hoặc chuột phải → **Bố cục**.
 - Nút **>_** cạnh mỗi server: mở Terminal SSH vào server đó.
 - Nút **☰** (hoặc bấm vào dòng Docker hay một dịch vụ): mở cửa sổ **Quản lý** — danh sách dịch vụ và toàn bộ container, lọc Tất cả / Đang chạy / Đã dừng, mỗi dòng có **Khởi động lại**, **Dừng / Chạy**, **Log**. Dừng và Khởi động lại sẽ hỏi xác nhận. Lệnh chạy trong một cửa sổ Terminal SSH, nếu cần quyền `sudo` thì nhập mật khẩu server tại đó; widget tự cập nhật trạng thái sau đó. Xem log: nhấn **Ctrl+C** để thoát.
 - **⟳** kiểm tra lại ngay; **—** thu gọn còn mỗi server một vòng tròn (giá trị cao nhất của CPU/RAM/ổ đĩa; đỏ có dấu **!** khi có sự cố); **⚙** cài đặt; **✕** ẩn widget.

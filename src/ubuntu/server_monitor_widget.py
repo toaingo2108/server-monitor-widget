@@ -124,6 +124,17 @@ ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width=
 </svg>
 """
 SCALES = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75]
+COLUMN_CHOICES = [0, 1, 2, 3, 4]   # "columns" setting: 0 = automatic
+GRID_GAP = 16                      # gap between server columns (unscaled px)
+
+
+def columns_text(c):
+    return "Tự động" if c == 0 else f"{c} cột"
+
+
+def auto_columns(n):
+    """Automatic grid: 1 server -> 1 column, 2-4 -> 2, 5-9 -> 3, 10+ -> 4 (the top bar uses the same rule)."""
+    return 1 if n <= 1 else 2 if n <= 4 else 3 if n <= 9 else 4
 
 
 def scale_text(s):
@@ -158,39 +169,19 @@ EXT_FILES = {
   -arrow-border-width: 1px; color: #ffffff;
 }
 .smw-pointer .popup-menu-content { background-color: transparent; border: none; box-shadow: none; }
-.smw-term {
-  font-family: monospace; font-weight: bold; font-size: 0.85em; color: rgba(255,255,255,0.65);
-  padding: 1px 6px; border-radius: 4px;
-}
-.smw-term:hover { background-color: rgba(255,255,255,0.12); color: #ffffff; }
-.smw-pill {
-  font-weight: bold; font-size: 0.9em; color: #ffffff; background-color: #2EA043;
-  padding: 4px 12px; border-radius: 6px; margin-top: 6px;
-}
+/* popup content: sizes and fonts are set per element from the widget's display size */
+.smw-icon { padding: 0; border-radius: 4px; background-color: transparent; }
+.smw-icon:hover { background-color: rgba(255,255,255,0.19); }
+.smw-icon:active { background-color: rgba(255,255,255,0.28); }
+.smw-pill { color: #ffffff; background-color: #2EA043; }
 .smw-pill:hover { background-color: #3FB950; }
+.smw-banner { background-color: rgba(74,143,231,0.20); }
+.smw-banner:hover { background-color: rgba(74,143,231,0.34); }
 .smw-panel { spacing: 4px; }
 .smw-ring-text { font-size: 8.5px; font-weight: bold; color: #ffffff; }
 .smw-name { font-size: 0.86em; margin-right: 6px; }
-.smw-title { color: rgba(255,255,255,0.65); font-size: 0.95em; }
-.smw-srv { spacing: 0; }
-.smw-srv-head { spacing: 6px; padding-bottom: 6px; }
-.smw-srv-name { font-weight: bold; color: #ffffff; }
-.smw-dim { font-size: 0.86em; color: rgba(255,255,255,0.55); }
-.smw-text { font-size: 0.86em; color: rgba(255,255,255,0.8); padding-bottom: 3px; }
-.smw-warn { font-size: 0.86em; color: #F2B84B; }
-.smw-err { font-size: 0.86em; color: #E5484D; }
-.smw-bar { spacing: 5px; padding-bottom: 8px; }
-.smw-bar-top { spacing: 8px; }
-.smw-bar-label { font-weight: bold; color: #ffffff; }
-.smw-pct { color: rgba(255,255,255,0.7); }
-.smw-track { background-color: rgba(255,255,255,0.2); border-radius: 2px; }
-.smw-fill { border-radius: 2px; }
-.smw-tiny { font-size: 0.75em; color: rgba(255,255,255,0.55); }
-.smw-charts { spacing: 2px; padding-bottom: 6px; }
-.smw-chart-head { spacing: 6px; }
 .smw-link { padding: 0; border-radius: 4px; }
 .smw-link:hover { background-color: rgba(255,255,255,0.08); }
-.smw-toggle { padding: 3px 4px; }
 """,
     "extension.js": r"""import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
@@ -202,12 +193,24 @@ import Cairo from 'cairo';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const CFG = GLib.build_filenamev([GLib.get_user_config_dir(), 'server-monitor-widget']);
 const VERSION = '@VERSION@';   // filled in by the widget; written to ext-loaded so it knows what GNOME runs
 const BLUE = '#4A8FE7', YELLOW = '#F2B84B', RED = '#E5484D', GREEN = '#3FB950', GREY = '#8B8B89';
-const CARD_W = 320, RING = 22, GIB = 1024 * 1024 * 1024;
+const RING = 22, GIB = 1024 * 1024 * 1024;
+const SHELL_MAJOR = parseInt(Config.PACKAGE_VERSION, 10) || 0;
+
+// actor width / height properties are physical px, CSS px are scaled by the shell: multiply sizes given
+// to actors by this
+function shellScale() {
+    try {
+        return St.ThemeContext.get_for_stage(global.stage).scale_factor || 1;
+    } catch (e) {
+        return 1;
+    }
+}
 
 function readText(name) {
     try {
@@ -294,11 +297,12 @@ function shortName(sv) {
 
 // the same ring as the widget's collapsed mode: track, coloured arc, text inside
 function makeRing(pct, color, text) {
+    const size = Math.round(RING * shellScale());
     const box = new St.Widget({
         layout_manager: new Clutter.BinLayout(),
-        width: RING, height: RING, y_align: Clutter.ActorAlign.CENTER,
+        width: size, height: size, y_align: Clutter.ActorAlign.CENTER,
     });
-    const area = new St.DrawingArea({width: RING, height: RING});
+    const area = new St.DrawingArea({width: size, height: size});
     area.connect('repaint', a => {
         const cr = a.get_context();
         const [w, h] = a.get_surface_size();
@@ -340,9 +344,26 @@ function label(text, cls, extra = {}) {
     return new St.Label({text, style_class: cls, y_align: Clutter.ActorAlign.CENTER, ...extra});
 }
 
-// ----- 60-minute history charts (rows: [t, cpu, ram, rx, tx] from status-<id>.json "history") -----
+// ----- the popup mirrors the widget's expanded view: sizes are the widget's px at 100 %, multiplied
+// by its display size (settings.json "scale"); servers in a grid ("columns", same rule as the widget) -----
 const CPU_C = '#4A90E2', RAM_C = '#A06CD5', RX_C = '#3FB950', TX_C = '#D29922';
 const HIST_S = 3600;
+const W_CARD = 340, W_PAD = 16, W_GAP = 16;   // widget: WIDTH, padding, gap between grid columns
+const C_TITLE = 'rgba(255,255,255,0.65)', C_DIM = 'rgba(255,255,255,0.5)', C_FAINT = 'rgba(255,255,255,0.4)';
+const C_TEXT = 'rgba(255,255,255,0.8)', C_TRACK = 'rgba(255,255,255,0.2)', C_SEP = 'rgba(255,255,255,0.125)';
+const C_ICON = 'rgba(255,255,255,0.7)';
+
+function readLayout() {
+    const s = readJson('settings.json') || {};
+    const scale = Math.max(0.5, Math.min(2.5, Number(s.scale) || 1));
+    const columns = [0, 1, 2, 3, 4].includes(s.columns) ? s.columns : 0;
+    return {scale, columns};
+}
+
+// "Tự động": 1 server -> 1 column, 2-4 -> 2, 5-9 -> 3, 10+ -> 4 (same as the widget)
+function autoColumns(n) {
+    return n <= 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4;
+}
 
 // split where two samples are more than `gap` seconds apart (failed checks), so lines break there
 function segments(rows, gap) {
@@ -373,7 +394,7 @@ function drawFrame(cr, w, h, grid50) {
     cr.fill();
 }
 
-function drawSeries(cr, segs, t0, w, h, idx, maxv, color, fillAlpha) {
+function drawSeries(cr, segs, t0, w, h, idx, maxv, color, fillAlpha, lw) {
     const [r, g, b] = hexRgb(color);
     const X = t => (t - t0) / HIST_S * w;
     const Y = v => h - 1 - Math.max(0, Math.min(1, (Number(v) || 0) / maxv)) * (h - 2);
@@ -381,7 +402,7 @@ function drawSeries(cr, segs, t0, w, h, idx, maxv, color, fillAlpha) {
         if (seg.length === 1) {
             cr.newPath();
             cr.setSourceRGBA(r, g, b, 1);
-            cr.arc(X(seg[0][0]), Y(seg[0][idx]), 1.5, 0, 2 * Math.PI);
+            cr.arc(X(seg[0][0]), Y(seg[0][idx]), lw, 0, 2 * Math.PI);
             cr.fill();
             continue;
         }
@@ -397,106 +418,9 @@ function drawSeries(cr, segs, t0, w, h, idx, maxv, color, fillAlpha) {
         cr.newPath();
         seg.forEach((p, i) => i ? cr.lineTo(X(p[0]), Y(p[idx])) : cr.moveTo(X(p[0]), Y(p[idx])));
         cr.setSourceRGBA(r, g, b, 1);
-        cr.setLineWidth(1.5);
+        cr.setLineWidth(lw);
         cr.stroke();
     }
-}
-
-function chartArea(height, draw, empty, width = CARD_W) {
-    const box = new St.Widget({layout_manager: new Clutter.BinLayout(), width, height});
-    const area = new St.DrawingArea({width, height});
-    area.connect('repaint', a => {
-        const cr = a.get_context();
-        const [w, h] = a.get_surface_size();
-        try {
-            draw(cr, w, h);
-        } catch (e) {
-            console.error(`Server Monitor: ${e}`);
-        }
-        cr.$dispose();
-    });
-    box.add_child(area);
-    if (empty) {
-        box.add_child(new St.Label({
-            text: 'Đang thu thập dữ liệu…', style_class: 'smw-tiny',
-            x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
-        }));
-    }
-    return box;
-}
-
-function markup(text, cls) {
-    const l = new St.Label({style_class: cls, y_align: Clutter.ActorAlign.CENTER});
-    l.clutter_text.set_markup(text);
-    return l;
-}
-
-// collapsed server row: CPU / RAM / fullest disk, or the problem
-function summaryMarkup(st, th) {
-    const d = st.data;
-    if (st.error) {
-        const e = String(st.error);
-        return `<span foreground="${RED}">${esc(e.length > 26 ? e.slice(0, 25) + '…' : e)}</span>`;
-    }
-    if (!d) return 'Chưa kiểm tra';
-    const v = (name, pct, thr) => {
-        pct = Number(pct) || 0;
-        const c = pct >= 75 ? barColor(pct, thr) : '#ffffff';
-        return `${name} <span foreground="${c}"><b>${Math.round(pct)}%</b></span>`;
-    };
-    const disk = Math.max(0, ...(d.disks || []).map(k => Number(k.pct) || 0));
-    const parts = [v('CPU', d.cpu, th.cpu)];
-    if (d.mem && d.mem.total) parts.push(v('RAM', d.mem.pct, th.ram));
-    if ((d.disks || []).length) parts.push(v('Disk', disk, th.disk));
-    return parts.join('  ');
-}
-
-function charts(st) {    const now = Date.now() / 1000, t0 = now - HIST_S;
-    const rows = (Array.isArray(st.history) ? st.history : [])
-        .filter(r => Array.isArray(r) && r.length >= 5 && Number(r[0]) >= t0);
-    const segs = segments(rows, 3 * (st.interval || 30));
-    const empty = rows.length < 2;
-    // compact for the top bar: the two charts side by side, 60 minutes each
-    const HW = Math.floor((CARD_W - 12) / 2);
-    const box = new St.BoxLayout({style_class: 'smw-charts', width: CARD_W});
-    const c1 = new St.BoxLayout({vertical: true, width: HW});
-    const c2 = new St.BoxLayout({vertical: true, width: HW, style: 'margin-left: 12px;'});
-    box.add_child(c1);
-    box.add_child(c2);
-
-    const h1 = new St.BoxLayout({style_class: 'smw-chart-head'});
-    h1.add_child(markup(`<span foreground="${CPU_C}">●</span> CPU  <span foreground="${RAM_C}">●</span> RAM  60 phút`, 'smw-tiny'));
-    c1.add_child(h1);
-    c1.add_child(chartArea(30, (cr, w, h) => {
-        drawFrame(cr, w, h, true);
-        if (empty) return;
-        drawSeries(cr, segs, t0, w, h, 1, 100, CPU_C, 0.15);
-        drawSeries(cr, segs, t0, w, h, 2, 100, RAM_C, 0);
-    }, empty, HW));
-
-    const peak = rows.reduce((m, r) => Math.max(m, Number(r[3]) || 0, Number(r[4]) || 0), 0);
-    const h2 = new St.BoxLayout({style_class: 'smw-chart-head'});
-    h2.add_child(markup(`Mạng  <span foreground="${RX_C}">↓</span> <span foreground="${TX_C}">↑</span>`, 'smw-tiny'));
-    h2.get_first_child().x_expand = true;
-    if (rows.length) h2.add_child(label(`đỉnh ${fmtRate(peak)}`, 'smw-tiny'));
-    c2.add_child(h2);
-    const maxv = Math.max(peak, 10240);
-    c2.add_child(chartArea(30, (cr, w, h) => {
-        drawFrame(cr, w, h, false);
-        if (empty) return;
-        drawSeries(cr, segs, t0, w, h, 3, maxv, RX_C, 0);
-        drawSeries(cr, segs, t0, w, h, 4, maxv, TX_C, 0);
-    }, false, HW));
-    return box;
-}
-
-// multi-line label with Pango markup (service chips, docker line)
-function markupLabel(markup, cls) {
-    const l = new St.Label({style_class: cls, width: CARD_W});
-    l.clutter_text.set_markup(markup);
-    l.clutter_text.line_wrap = true;
-    l.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
-    return l;
 }
 
 const Indicator = GObject.registerClass(
@@ -505,12 +429,15 @@ class ServerMonitorIndicator extends PanelMenu.Button {
         super._init(0.5, 'Server Monitor', false);   // popup centred under the icon
         this._ext = ext;
         this._servers = [];
+        this._S = 1;
+        this._sf = 1;
         this._box = new St.BoxLayout({style_class: 'panel-status-menu-box smw-panel'});
         this.add_child(this._box);
         // the widget's own dark card, whatever the system theme (Ubuntu's popups are light)
         this.menu.box.add_style_class_name('smw-menu');
-        // one rounded card only: the outer box pointer paints it, the inner box stays transparent
-        this.menu.box.set_style('background-color: transparent; border: none; box-shadow: none; color: #ffffff;');
+        // one rounded card only: the outer box pointer paints it, the inner box stays transparent;
+        // no theme padding either: the content carries the widget's own padding
+        this.menu.box.set_style('background-color: transparent; border: none; box-shadow: none; color: #ffffff; padding: 0;');
         // some themes (Yaru) paint the popup on the outer box pointer instead
         this.menu.actor.add_style_class_name('smw-pointer');
         this.menu.actor.set_style('-arrow-border-radius: 14px; -arrow-background-color: rgba(38,38,36,0.97); ' +
@@ -538,207 +465,351 @@ class ServerMonitorIndicator extends PanelMenu.Button {
         if (!this.menu.isOpen || this.menu.isEmpty()) this._buildMenu();
     }
 
-    _card(child) {
-        const item = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
-        if ('HIDDEN' in PopupMenu.Ornament) item.setOrnament(PopupMenu.Ornament.HIDDEN);
-        item.add_child(child);
-        this.menu.addMenuItem(item);
+    // widget px (at 100 %) -> popup px at the widget's display size
+    // CSS only (the shell scales CSS px itself)
+    _px(n) {
+        return Math.round(n * this._S * 100) / 100;
     }
 
-    _bar(name, pct, right, thr) {
+    // widget px (at 100 %) -> actor width / height (physical px)
+    _dim(n) {
+        return Math.round(n * this._S * this._sf);
+    }
+
+    // logical px (as from _px) -> actor width / height (physical px)
+    _phys(v) {
+        return Math.round(v * this._sf);
+    }
+
+    _text(text, size, color, opts = {}) {
+        const l = new St.Label({y_align: Clutter.ActorAlign.CENTER, x_expand: !!opts.expand});
+        if (opts.markup) l.clutter_text.set_markup(text);
+        else l.text = text;
+        if (opts.width) l.width = this._phys(opts.width);
+        if (opts.wrap) {
+            l.clutter_text.line_wrap = true;
+            l.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        }
+        l.set_style(`font-size: ${this._px(size)}px; color: ${color};${opts.bold ? ' font-weight: bold;' : ''}${opts.style || ''}`);
+        return l;
+    }
+
+    // what = command for the widget ('' = show it): close the popup first, like the widget's own buttons
+    _run(what) {
+        this.menu.close();
+        this._ext.openWidget(what);
+    }
+
+    // small square icon button like the widget's header buttons: an explicit size (a symbol the
+    // font lacks must not shrink the click target), reacts to the primary button only
+    _icon(glyph, size, onClick, color = C_ICON, tip = '') {
+        const s = this._px(20);
+        const b = new St.Button({
+            style_class: 'smw-icon', reactive: true, can_focus: true, track_hover: true,
+            button_mask: St.ButtonMask.ONE, y_align: Clutter.ActorAlign.CENTER,
+        });
+        b.set_style(`width: ${s}px; height: ${s}px; min-width: ${s}px; min-height: ${s}px; ` +
+            `padding: 0; border-radius: ${this._px(4)}px;`);
+        const l = new St.Label({
+            text: glyph, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
+            x_expand: true, y_expand: true,
+        });
+        l.set_style(`font-size: ${this._px(size)}px; color: ${color};`);
+        b.set_child(l);
+        b._smwTip = tip;
+        if (tip) b.accessible_name = tip;
+        b.connect('clicked', () => {
+            try {
+                onClick();
+            } catch (e) {
+                console.error(`Server Monitor: ${e}`);
+            }
+        });
+        return b;
+    }
+
+    // clickable text (service chips, Docker line, banner)
+    _link(child, onClick, cls = 'smw-link') {
+        const b = new St.Button({
+            child, style_class: cls, reactive: true, can_focus: true, track_hover: true,
+            button_mask: St.ButtonMask.ONE, x_align: Clutter.ActorAlign.START,
+        });
+        b.connect('clicked', () => onClick());
+        return b;
+    }
+
+    _pill(text, onClick) {
+        const P = n => this._px(n);
+        const l = this._text(text, 12, '#ffffff', {bold: true});
+        const b = this._link(l, onClick, 'smw-pill');
+        b.set_style(`padding: ${P(6)}px ${P(12)}px; border-radius: ${P(6)}px; margin-top: ${P(8)}px;`);
+        return b;
+    }
+
+    _header(width, app) {
+        const head = new St.BoxLayout({width: this._phys(width), style: `spacing: ${this._px(4)}px; margin-bottom: ${this._px(12)}px;`});
+        const title = this._text('Server status', 12.5, C_TITLE, {expand: true});
+        head.add_child(title);
+        const ver = app.version ? `Phiên bản ${app.version}` : 'Phiên bản';
+        // ⬆ blue when a new version is known; otherwise it checks for one (widget command "update")
+        const buttons = [
+            this._icon('⬆', 12, () => this._run('update'), app.update ? BLUE : C_ICON,
+                app.update ? `Cập nhật lên ${app.update}` : `${ver} · Kiểm tra cập nhật`),
+            this._icon('⚙', 13, () => this._run('settings'), C_ICON, 'Cài đặt'),
+            this._icon('⟳', 13, () => {
+                this.menu.close();
+                this._ext.signalWidget('USR2');
+            }, C_ICON, 'Kiểm tra lại ngay'),
+            this._icon('▢', 11, () => this._run(''), C_ICON, 'Mở widget'),
+        ];
+        // the shell has no tooltips for menu content: the title shows the hovered button's hint
+        for (const b of buttons) {
+            b.connect('notify::hover', () => {
+                title.text = b.hover && b._smwTip ? b._smwTip : 'Server status';
+            });
+            head.add_child(b);
+        }
+        return head;
+    }
+
+    _banner(version, width) {
+        const P = n => this._px(n);
+        const l = this._text(`⬆ Có bản mới ${version} — Cập nhật`, 11.5, '#ffffff', {bold: true});
+        const b = this._link(l, () => this._run('update'), 'smw-banner');
+        b.set_style(`width: ${width}px; padding: ${P(5)}px ${P(10)}px; border-radius: ${P(7)}px; margin-bottom: ${P(10)}px;`);
+        return b;
+    }
+
+    _bar(name, pct, right, thr, CW) {
+        const P = n => this._px(n);
         pct = Number(pct) || 0;
-        const col = new St.BoxLayout({vertical: true, style_class: 'smw-bar'});
-        const top = new St.BoxLayout({style_class: 'smw-bar-top'});
-        top.add_child(label(name, 'smw-bar-label', {x_expand: true}));
-        if (right) top.add_child(label(right, 'smw-dim'));
-        top.add_child(label(`${Math.round(pct)}%`, 'smw-pct'));
+        const col = new St.BoxLayout({vertical: true, width: this._phys(CW), style: `margin-bottom: ${P(10)}px;`});
+        const top = new St.BoxLayout({style: `spacing: ${P(8)}px;`});
+        top.add_child(this._text(name, 12.5, '#ffffff', {bold: true, expand: true}));
+        if (right) top.add_child(this._text(right, 11, C_DIM));
+        top.add_child(this._text(`${Math.round(pct)}%`, 12, C_TITLE));
         col.add_child(top);
-        const track = new St.Widget({style_class: 'smw-track', width: CARD_W, height: 4});
-        const fillW = Math.round(CARD_W * Math.max(0, Math.min(100, pct)) / 100);
-        if (fillW >= 4) {
-            const fill = new St.Widget({style_class: 'smw-fill', width: fillW, height: 4});
-            fill.set_style(`background-color: ${barColor(pct, thr)};`);
+        const h = Math.max(2, this._dim(4)), tw = this._phys(CW);
+        const track = new St.Widget({width: tw, height: h});
+        track.set_style(`background-color: ${C_TRACK}; border-radius: ${P(2)}px; margin-top: ${P(5)}px;`);
+        const fillW = Math.round(tw * Math.max(0, Math.min(100, pct)) / 100);
+        if (fillW >= h) {
+            const fill = new St.Widget({width: fillW, height: h});
+            fill.set_style(`background-color: ${barColor(pct, thr)}; border-radius: ${P(2)}px;`);
             track.add_child(fill);
         }
         col.add_child(track);
         return col;
     }
 
-    _manage(sv) {
-        this.menu.close();
-        this._ext.openWidget(`manage:${sv.id}`);
+    _chart(width, height, draw, empty, marginBottom) {
+        width = this._phys(width);
+        height = this._phys(height);
+        const box = new St.Widget({layout_manager: new Clutter.BinLayout(), width, height});
+        box.set_style(`margin-bottom: ${marginBottom}px;`);
+        const area = new St.DrawingArea({width, height});
+        area.connect('repaint', a => {
+            const cr = a.get_context();
+            const [w, h] = a.get_surface_size();
+            try {
+                draw(cr, w, h);
+            } catch (e) {
+                console.error(`Server Monitor: ${e}`);
+            }
+            cr.$dispose();
+        });
+        box.add_child(area);
+        if (empty) {
+            const l = this._text('Đang thu thập dữ liệu…', 9.5, C_FAINT);
+            l.x_align = Clutter.ActorAlign.CENTER;
+            box.add_child(l);
+        }
+        return box;
     }
 
-    // service chips / docker line: click opens the manage window of that server
-    _link(child, sv) {
-        const b = new St.Button({child, style_class: 'smw-link', x_align: Clutter.ActorAlign.START});
-        b.connect('clicked', () => this._manage(sv));
-        return b;
+    // the widget's two stacked charts: CPU · RAM (0-100 %) and network (auto scale), 60 minutes
+    _charts(st, CW) {
+        const P = n => this._px(n);
+        const now = Date.now() / 1000, t0 = now - HIST_S;
+        const rows = (Array.isArray(st.history) ? st.history : [])
+            .filter(r => Array.isArray(r) && r.length >= 5 && Number(r[0]) >= t0);
+        const segs = segments(rows, 3 * (st.interval || 30));
+        const empty = rows.length < 2;
+        const lw = Math.max(1, 1.5 * this._S * this._sf);   // drawn in physical px
+        const box = new St.BoxLayout({vertical: true, width: this._phys(CW), style: `margin-bottom: ${P(4)}px;`});
+
+        const h1 = new St.BoxLayout({width: this._phys(CW), style: `margin-bottom: ${P(3)}px;`});
+        h1.add_child(this._text('CPU · RAM — 60 phút', 9.5, C_DIM, {expand: true}));
+        h1.add_child(this._text(`<span foreground="${CPU_C}">●</span> CPU   <span foreground="${RAM_C}">●</span> RAM`,
+            9.5, C_DIM, {markup: true}));
+        box.add_child(h1);
+        box.add_child(this._chart(CW, P(34), (cr, w, h) => {
+            drawFrame(cr, w, h, true);
+            if (empty) return;
+            drawSeries(cr, segs, t0, w, h, 1, 100, CPU_C, 0.15, lw);
+            drawSeries(cr, segs, t0, w, h, 2, 100, RAM_C, 0, lw);
+        }, empty, P(6)));
+
+        const peak = rows.reduce((m, r) => Math.max(m, Number(r[3]) || 0, Number(r[4]) || 0), 0);
+        const h2 = new St.BoxLayout({width: this._phys(CW), style: `margin-bottom: ${P(3)}px;`});
+        h2.add_child(this._text(`Mạng  <span foreground="${RX_C}">↓</span> <span foreground="${TX_C}">↑</span>`,
+            9.5, C_DIM, {markup: true, expand: true}));
+        if (rows.length) h2.add_child(this._text(`đỉnh ${fmtRate(peak)}`, 9.5, C_DIM));
+        box.add_child(h2);
+        const maxv = Math.max(peak, 10240);
+        box.add_child(this._chart(CW, P(26), (cr, w, h) => {
+            drawFrame(cr, w, h, false);
+            if (empty) return;
+            drawSeries(cr, segs, t0, w, h, 3, maxv, RX_C, 0, lw);
+            drawSeries(cr, segs, t0, w, h, 4, maxv, TX_C, 0, lw);
+        }, false, P(2)));
+
+        const axis = new St.BoxLayout({width: this._phys(CW)});
+        axis.add_child(this._text('-60 phút', 9, C_FAINT, {expand: true}));
+        axis.add_child(this._text('bây giờ', 9, C_FAINT));
+        box.add_child(axis);
+        return box;
     }
 
-    _serverBox(sv) {
+    // status line, same wording and colours as the widget
+    _status(sv) {
+        const st = sv.st;
+        if (st.missingHost) return ['Chưa nhập Host: bấm ⚙ để cài đặt', YELLOW];
+        if (st.error) return [st.error, RED];
+        if (!st.fetchedAt) return ['Chưa kiểm tra', C_FAINT];
+        const [t, age] = ageText(st.fetchedAt);
+        return [`Cập nhật ${t}`, age > 3 * (st.interval || 30) ? YELLOW : C_FAINT];
+    }
+
+    _serverCard(sv, CW) {
+        const P = n => this._px(n);
         const st = sv.st;
         const th = st.thresholds || {cpu: 90, ram: 90, disk: 90};
-        const box = new St.BoxLayout({vertical: true, style_class: 'smw-srv', width: CARD_W});
-        const head = new St.BoxLayout({style_class: 'smw-srv-head'});
-        // one-line summary; click it to open / close this server's details (one open at a time)
-        const row = new St.BoxLayout({style: 'spacing: 6px;'});
-        const dot = label('●', 'smw-dim');
-        dot.set_style(`color: ${st.dot === 'green' ? GREEN : st.dot === 'red' ? RED : GREY}; font-size: 0.8em;`);
-        row.add_child(dot);
-        row.add_child(label(sv.name, 'smw-srv-name'));
-        row.add_child(markup(summaryMarkup(st, th), 'smw-dim'));
-        row.get_last_child().x_expand = true;
-        const chev = label('▸', 'smw-dim');
-        row.add_child(chev);
-        const toggle = new St.Button({child: row, style_class: 'smw-link smw-toggle', x_expand: true});
-        toggle.connect('clicked', () => this._toggle(sv.id));
-        head.add_child(toggle);
-        // "☰": the widget's window to manage this server's services and containers
-        const manage = new St.Button({label: '☰', style_class: 'smw-term', y_align: Clutter.ActorAlign.CENTER});
-        manage.connect('clicked', () => this._manage(sv));
-        head.add_child(manage);
-        // ">_": terminal with ssh to this server (opened by the widget)
-        const term = new St.Button({label: '>_', style_class: 'smw-term', y_align: Clutter.ActorAlign.CENTER});
-        term.connect('clicked', () => {
-            this.menu.close();
-            this._ext.openWidget(`term:${sv.id}`);
-        });
-        head.add_child(term);
+        const box = new St.BoxLayout({vertical: true, width: this._phys(CW), y_align: Clutter.ActorAlign.START});
+
+        // ● name  user@host ……  ☰  >_
+        const head = new St.BoxLayout({width: this._phys(CW), style: `spacing: ${P(6)}px; margin-bottom: ${P(5)}px;`});
+        const dot = new St.Widget({width: this._dim(8), height: this._dim(8), y_align: Clutter.ActorAlign.CENTER});
+        dot.set_style(`background-color: ${st.dot === 'green' ? GREEN : st.dot === 'red' ? RED : GREY}; ` +
+            `border-radius: ${P(4)}px;`);
+        head.add_child(dot);
+        const name = this._text(sv.name, 12, '#ffffff', {bold: true, style: ` max-width: ${P(180)}px;`});
+        head.add_child(name);
+        head.add_child(this._text(sv.target && sv.target !== sv.name ? sv.target : '', 10.5, C_DIM, {expand: true}));
+        head.add_child(this._icon('☰', 11, () => this._run(`manage:${sv.id}`), C_ICON, 'Quản lý dịch vụ và container'));
+        head.add_child(this._icon('>_', 10, () => this._run(`term:${sv.id}`), C_ICON, `Mở SSH tới ${sv.target || sv.name}`));
         box.add_child(head);
-        const body = new St.BoxLayout({vertical: true});
-        body.add_child(label(sv.target, 'smw-dim', {width: CARD_W}));
 
         const d = st.data;
         if (d) {
             const load = Array.isArray(d.load) && d.load.length ? Number(d.load[0]).toFixed(2) : '?';
-            body.add_child(this._bar('CPU', d.cpu, `load ${load} · ${d.cpus || '?'} CPU`, th.cpu));
+            box.add_child(this._bar('CPU', d.cpu, `load ${load} · ${d.cpus || '?'} CPU`, th.cpu, CW));
             if (d.mem && d.mem.total)
-                body.add_child(this._bar('RAM', d.mem.pct, fmtSize(d.mem.used, d.mem.total), th.ram));
+                box.add_child(this._bar('RAM', d.mem.pct, fmtSize(d.mem.used, d.mem.total), th.ram, CW));
             for (const k of d.disks || [])
-                body.add_child(this._bar(`Disk ${k.mount}`, k.pct, fmtSize(k.used, k.total), th.disk));
-            body.add_child(charts(st));
+                box.add_child(this._bar(`Disk ${k.mount}`, k.pct, fmtSize(k.used, k.total), th.disk, CW));
+            box.add_child(this._charts(st, CW));
             const parts = [`↓ ${fmtRate(d.rx)}  ↑ ${fmtRate(d.tx)}`, `Uptime ${fmtUptime(d.uptime)}`];
             if (d.os) parts.push(d.os);
-            body.add_child(label(parts.join(' · '), 'smw-dim', {width: CARD_W}));
+            box.add_child(this._text(parts.join(' · '), 10.5, C_DIM, {width: CW, style: ` margin-bottom: ${P(3)}px;`}));
+            const manage = () => this._run(`manage:${sv.id}`);
             if (Array.isArray(d.services) && d.services.length) {
-                const chips = d.services.map(x =>
-                    `<span foreground="${x.state === 'active' ? GREEN : RED}">●</span> ${esc(x.name)}`);
-                body.add_child(this._link(markupLabel(chips.join('    '), 'smw-text'), sv));
+                const chips = d.services.map(x => {
+                    const ok = x.state === 'active';
+                    return `<span foreground="${ok ? GREEN : RED}">●</span> ` +
+                        `<span foreground="${ok ? '#cccccc' : RED}">${esc(x.name)}</span>`;
+                });
+                box.add_child(this._link(this._text(chips.join('    '), 10.5, C_TEXT,
+                    {markup: true, wrap: true, width: CW, style: ` margin-bottom: ${P(3)}px;`}), manage));
             }
             if (d.docker) {
+                let m;
                 if (d.docker.error) {
-                    body.add_child(this._link(markupLabel(`<span foreground="${RED}">${esc(d.docker.error)}</span>`, 'smw-text'), sv));
+                    m = `<span foreground="${RED}">${esc(d.docker.error)}</span>`;
                 } else {
                     const cts = d.docker.containers || [];
-                    if (!cts.length) {
-                        body.add_child(this._link(markupLabel('Docker: 0 container', 'smw-text'), sv));
-                    } else {
-                        const down = cts.filter(c => c.state !== 'running').map(c => c.name);
-                        let m = `Docker: ${cts.length - down.length}/${cts.length} đang chạy`;
-                        if (down.length) {
-                            const names = down.slice(0, 4).join(', ') + (down.length > 4 ? ` +${down.length - 4}` : '');
-                            m = `${esc(m)} · <span foreground="${RED}">${esc(names)}</span>`;
-                        } else {
-                            m = esc(m);
-                        }
-                        body.add_child(this._link(markupLabel(m, 'smw-text'), sv));
+                    const down = cts.filter(c => c.state !== 'running').map(c => c.name);
+                    m = esc(cts.length ? `Docker: ${cts.length - down.length}/${cts.length} đang chạy` : 'Docker: 0 container');
+                    if (down.length) {
+                        const names = down.slice(0, 4).join(', ') + (down.length > 4 ? ` +${down.length - 4}` : '');
+                        m += `  <span foreground="${RED}">· ${esc(names)}</span>`;
                     }
                 }
+                box.add_child(this._link(this._text(m, 10.5, C_TEXT,
+                    {markup: true, wrap: true, width: CW, style: ` margin-bottom: ${P(3)}px;`}), manage));
             }
         }
 
-        let note, cls = 'smw-dim';
-        if (st.error) {
-            note = st.error;
-            cls = 'smw-err';
-        } else if (st.fetchedAt) {
-            const [t, age] = ageText(st.fetchedAt);
-            note = `Cập nhật ${t}`;
-            if (age > 3 * (st.interval || 30)) cls = 'smw-warn';
-        } else {
-            note = st.missingHost ? 'Chưa nhập Host: bấm "Cài đặt"' : 'Chưa kiểm tra';
-        }
-        body.add_child(label(note, cls, {width: CARD_W}));
+        const [note, color] = this._status(sv);
+        box.add_child(this._text(note, 10, color, {wrap: !!st.error, width: CW}));
         if (st.errorKind === 'auth') {
-            const b = new St.Button({label: 'Thiết lập SSH key', style_class: 'smw-pill', x_align: Clutter.ActorAlign.START});
-            b.connect('clicked', () => {
-                this.menu.close();
-                this._ext.openWidget(`setup:${sv.id}`);
-            });
-            body.add_child(b);
+            const pill = this._pill('Thiết lập SSH key', () => this._run(`setup:${sv.id}`));
+            pill.x_align = Clutter.ActorAlign.START;
+            box.add_child(pill);
         }
-        box.add_child(body);
-        this._rows[sv.id] = {body, chev};
-        this._show(sv.id, sv.id === this._open);
         return box;
-    }
-
-    _show(id, on) {
-        const r = this._rows[id];
-        if (!r) return;
-        r.body.visible = on;
-        r.chev.text = on ? '▾' : '▸';
-    }
-
-    _toggle(id) {
-        const next = this._open === id ? null : id;
-        for (const k of Object.keys(this._rows)) this._show(k, k === next);
-        this._open = next;
     }
 
     _buildMenu() {
         this.menu.removeAll();
-        this._rows = {};
-        // which server starts open: the only one, else the one already open, else the first with a problem
-        const ids = this._servers.map(s => s.id);
-        if (this._servers.length === 1) this._open = ids[0];
-        else if (this._open === undefined || (this._open !== null && !ids.includes(this._open))) {
-            const bad = this._servers.find(s => s.st.dot === 'red');
-            this._open = bad ? bad.id : null;
-        }        this._card(label('Server status', 'smw-title'));
-        if (!this._servers.length)
-            this._card(label('Chưa có server nào. Bấm "Cài đặt" để thêm.', 'smw-dim'));
-        // servers go in a scroll view so a long list never runs off the screen
-        const list = new PopupMenu.PopupMenuSection();
-        this._servers.forEach((sv, i) => {
-            if (i > 0) list.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-            const item = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
-            if ('HIDDEN' in PopupMenu.Ornament) item.setOrnament(PopupMenu.Ornament.HIDDEN);
-            item.add_child(this._serverBox(sv));
-            list.addMenuItem(item);
-        });
-        if (this._servers.length) {
+        const lay = readLayout();
+        this._S = lay.scale;
+        this._sf = shellScale();
+        const P = n => this._px(n);
+        const app = readJson('app.json') || {};
+        const n = this._servers.length;
+        const CW = P(W_CARD - 2 * W_PAD), G = P(W_GAP), pad = P(W_PAD);
+
+        let availW = 1600, availH = 900;
+        try {
+            const wa = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
+            availW = wa.width / this._sf;   // logical px, like CW / G / pad
+            availH = wa.height / this._sf;
+        } catch (e) {
+            console.error(`Server Monitor: ${e}`);
+        }
+        let cols = lay.columns || autoColumns(n);
+        const fit = Math.floor((availW * 0.95 - 2 * pad + G) / (CW + G));
+        cols = Math.max(1, Math.min(cols, Math.max(1, n), Math.max(1, fit)));
+        const inner = cols * CW + (cols - 1) * G;
+
+        const root = new St.BoxLayout({vertical: true, style: `padding: ${P(12)}px ${pad}px ${P(14)}px ${pad}px;`});
+        root.add_child(this._header(inner, app));
+        if (app.update) root.add_child(this._banner(app.update, inner));
+        if (!n) {
+            root.add_child(this._text('Chưa có server nào.', 12, C_TITLE, {width: inner}));
+            const pill = this._pill('+ Thêm server', () => this._run('settings'));
+            pill.x_align = Clutter.ActorAlign.START;
+            root.add_child(pill);
+        } else {
+            const grid = new St.BoxLayout({vertical: true, width: this._phys(inner)});
+            for (let i = 0; i < n; i += cols) {
+                if (i > 0) {
+                    const sep = new St.Widget({width: this._phys(inner), height: Math.max(1, Math.round(this._sf))});
+                    sep.set_style(`background-color: ${C_SEP}; margin-top: ${P(8)}px; margin-bottom: ${P(12)}px;`);
+                    grid.add_child(sep);
+                }
+                const row = new St.BoxLayout({style: `spacing: ${G}px;`});
+                for (const sv of this._servers.slice(i, i + cols)) row.add_child(this._serverCard(sv, CW));
+                grid.add_child(row);
+            }
+            // a grid taller than the screen scrolls; the header and its buttons stay put
             const scroll = new St.ScrollView({
                 hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.AUTOMATIC,
                 overlay_scrollbars: true,
             });
-            let maxH = 600;
-            try {
-                const wa = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
-                const sf = St.ThemeContext.get_for_stage(global.stage).scale_factor || 1;
-                maxH = Math.max(240, Math.floor(wa.height / sf * 0.72));
-            } catch (e) {
-                console.error(`Server Monitor: ${e}`);
-            }
-            scroll.set_style(`max-height: ${maxH}px;`);
-            if (scroll.set_child) scroll.set_child(list.actor);   // GNOME 46+
-            else scroll.add_actor(list.actor);                    // GNOME 45
-            const holder = new PopupMenu.PopupMenuSection();
-            holder.actor.add_child(scroll);
-            this.menu.addMenuItem(holder);
-            this._list = list;   // keep the section alive (its items live inside the scroll view)
+            scroll.set_style(`max-height: ${Math.max(P(200), Math.floor(availH * 0.88 - P(70)))}px;`);
+            // GNOME 45: St.ScrollView is still an St.Bin there, so set_child exists but is the wrong call
+            if (SHELL_MAJOR >= 46) scroll.set_child(grid);
+            else scroll.add_actor(grid);
+            root.add_child(scroll);
         }
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        const app = readJson('app.json') || {};
-        // install a new version right from here: the widget checks / shows its update dialog
-        this.menu.addAction(app.update ? `⬆  Cập nhật lên ${app.update}` : '⬆  Kiểm tra cập nhật',
-            () => this._ext.openWidget('update'));
-        this.menu.addAction('⟳  Kiểm tra lại ngay', () => this._ext.signalWidget('USR2'));
-        this.menu.addAction('⚙  Cài đặt', () => this._ext.openWidget('settings'));
-        this.menu.addAction('▢  Mở widget', () => this._ext.openWidget());
-        if (app.version)
-            this._card(label(`Phiên bản ${app.version}`, 'smw-dim'));
+
+        const item = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
+        if ('HIDDEN' in PopupMenu.Ornament) item.setOrnament(PopupMenu.Ornament.HIDDEN);
+        item.set_style('padding: 0; spacing: 0;');
+        item.add_child(root);
+        this.menu.addMenuItem(item);
     }
 });
 
@@ -1713,6 +1784,8 @@ class Widget(Gtk.Window):
         self.settings = {"x": saved.get("x"), "y": saved.get("y"),
                          "topmost": bool(saved.get("topmost", True)), "collapsed": bool(saved.get("collapsed", False)),
                          "scale": saved.get("scale", 1.0),
+                         # grid of the expanded view (and the top-bar popup): 0 = automatic, else 1-4 columns
+                         "columns": pick("columns", 0, lambda v: type(v) is int and v in COLUMN_CHOICES),
                          "interval": pick("interval", 30, lambda v: v in INTERVALS),
                          "cpu": pick("cpu", 90, lambda v: isinstance(v, int) and 50 <= v <= 99),
                          "ram": pick("ram", 90, lambda v: isinstance(v, int) and 50 <= v <= 99),
@@ -1744,8 +1817,10 @@ class Widget(Gtk.Window):
         self._check_id = None
         self._applying = False
         self.settings_win = None
+        self.settings_cols_combo = None
         self.settings_status = {}
         self._host_entries = {}
+        self.scroller = None   # Gtk.ScrolledWindow around the drawing, only while it is taller than the screen
 
         self.set_decorated(False)
         self.set_resizable(False)
@@ -1763,7 +1838,8 @@ class Widget(Gtk.Window):
         self.area.set_size_request(WIDTH, 200)
         self.add(self.area)
         self.area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.POINTER_MOTION_MASK
-                             | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+                             | Gdk.EventMask.LEAVE_NOTIFY_MASK | Gdk.EventMask.SCROLL_MASK
+                             | Gdk.EventMask.SMOOTH_SCROLL_MASK)
         self.area.connect("draw", self.on_draw)
         self.area.connect("button-press-event", self.on_press)
         self.area.connect("motion-notify-event", self.on_motion)
@@ -1850,6 +1926,18 @@ class Widget(Gtk.Window):
         mi_size = Gtk.MenuItem(label="Kích thước hiển thị")
         mi_size.set_submenu(size_menu)
         self.menu.append(mi_size)
+        cols_menu = Gtk.Menu()
+        self.column_items = []
+        for c in COLUMN_CHOICES:
+            item = Gtk.CheckMenuItem(label=columns_text(c))
+            item.set_draw_as_radio(True)
+            item.set_active(c == self.settings["columns"])
+            item.connect("toggled", self.on_columns_item, c)
+            cols_menu.append(item)
+            self.column_items.append((item, c))
+        mi_cols = Gtk.MenuItem(label="Bố cục")
+        mi_cols.set_submenu(cols_menu)
+        self.menu.append(mi_cols)
         self.menu.append(self.mi_top)
         self.mi_auto = Gtk.CheckMenuItem(label="Tự chạy khi đăng nhập")
         self.mi_auto.set_active(AUTOSTART_ENTRY.exists())
@@ -2749,6 +2837,15 @@ class Widget(Gtk.Window):
             size.set_active(idx)
         size.connect("changed", lambda c: c.get_active() >= 0 and self.set_scale(SCALES[c.get_active()]))
         grid.attach(size, 1, 4, 1, 1)
+
+        grid.attach(left("Bố cục (số cột server khi mở rộng)"), 0, 5, 1, 1)
+        cols = Gtk.ComboBoxText()
+        for c in COLUMN_CHOICES:
+            cols.append_text(columns_text(c))
+        cols.set_active(COLUMN_CHOICES.index(self.settings["columns"]))
+        cols.connect("changed", lambda c: c.get_active() >= 0 and self.set_columns(COLUMN_CHOICES[c.get_active()]))
+        self.settings_cols_combo = cols
+        grid.attach(cols, 1, 5, 1, 1)
         root.pack_start(grid, False, False, 0)
 
         notify = Gtk.CheckButton(label="Thông báo khi có sự cố")
@@ -2785,6 +2882,7 @@ class Widget(Gtk.Window):
 
     def _on_settings_closed(self, *_):
         self.settings_win = None
+        self.settings_cols_combo = None
         self.settings_status = {}
         self._host_entries = {}
 
@@ -3148,9 +3246,105 @@ class Widget(Gtk.Window):
         elif abs(value - self.scale) < 0.001:
             item.set_active(True)   # keep the current size ticked
 
+    # ----- grid of the expanded view -----
+    def set_columns(self, c):
+        if c not in COLUMN_CHOICES or c == self.settings["columns"]:
+            return
+        self.settings["columns"] = c   # saved to settings.json: the top-bar popup uses the same grid
+        for item, v in self.column_items:
+            item.handler_block_by_func(self.on_columns_item)
+            item.set_active(v == c)
+            item.handler_unblock_by_func(self.on_columns_item)
+        if self.settings_cols_combo is not None and self.settings_cols_combo.get_active() != COLUMN_CHOICES.index(c):
+            self.settings_cols_combo.set_active(COLUMN_CHOICES.index(c))
+        self.save_settings()
+        self.area.queue_draw()
+
+    def on_columns_item(self, item, value):
+        if item.get_active():
+            self.set_columns(value)
+        elif value == self.settings["columns"]:
+            item.set_active(True)   # keep the current choice ticked
+
+    def work_area(self):
+        """Usable area (below the top bar) of the monitor the widget is on."""
+        display = self.get_screen().get_display()
+        win = self.get_window()
+        mon = (display.get_monitor_at_window(win) if win else None) or display.get_primary_monitor() \
+            or display.get_monitor(0)
+        return mon.get_workarea()
+
+    def grid_columns(self):
+        """Server columns: the setting (0 = automatic), never more than the servers, and never wider than
+        95 % of the screen at the current display size."""
+        n = len(self.servers)
+        if n <= 1:
+            return 1
+        cols = self.settings["columns"] or auto_columns(n)
+        try:
+            avail = self.work_area().width * 0.95 / self.scale
+            card = WIDTH - 32
+            fit = int((avail - 32 + GRID_GAP) // (card + GRID_GAP))
+        except Exception:
+            fit = cols
+        return max(1, min(cols, n, fit))
+
+    def _ensure_scroller(self, on):
+        """Put the drawing in a scrolled window while it is taller than the screen, and take it out again."""
+        if on == (self.scroller is not None):
+            return
+        if on:
+            self.remove(self.area)
+            sc = Gtk.ScrolledWindow()
+            sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            sc.set_shadow_type(Gtk.ShadowType.NONE)
+            sc.get_style_context().add_class("smw-scroll")
+            sc.add(self.area)   # wrapped in a Gtk.Viewport
+            vp = self.area.get_parent()
+            if isinstance(vp, Gtk.Viewport):
+                vp.set_shadow_type(Gtk.ShadowType.NONE)
+            css = Gtk.CssProvider()
+            css.load_from_data(b"scrolledwindow.smw-scroll, scrolledwindow.smw-scroll viewport "
+                               b"{ background-color: transparent; background-image: none; border: none; }")
+            for wdg in (sc, vp):
+                if wdg is not None:
+                    wdg.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            self.add(sc)
+            self.scroller = sc
+            sc.show_all()
+        else:
+            sc, self.scroller = self.scroller, None
+            vp = self.area.get_parent()
+            vp.remove(self.area)
+            self.remove(sc)
+            sc.destroy()
+            self.add(self.area)
+            self.area.show()
+
     def apply_size(self, w, h):
+        try:
+            wa = self.work_area()
+        except Exception:
+            wa = None
+        cap = int(wa.height * 0.88) if wa else h
+        self._ensure_scroller(h > cap)
         self.area.set_size_request(w, h)
-        self.resize(w, h)
+        if self.scroller is not None:
+            vh = min(h, cap)
+            self.scroller.set_max_content_height(-1)   # GTK warns when min > max, even for a moment
+            self.scroller.set_min_content_height(vh)
+            self.scroller.set_max_content_height(vh)
+            self.scroller.set_min_content_width(w)
+            self.resize(w, vh)
+        else:
+            self.resize(w, h)
+        # a grid that got wider must not run off the right / bottom edge of the screen
+        if wa:
+            x, y = self.get_position()
+            nx = max(wa.x, min(x, wa.x + wa.width - w))
+            ny = max(wa.y, min(y, wa.y + wa.height - min(h, cap)))
+            if (nx, ny) != (x, y):
+                self.move(nx, ny)
         return False
 
     def card(self, cr, w, h):
@@ -3162,7 +3356,10 @@ class Widget(Gtk.Window):
         cr.stroke()
 
     def draw_expanded(self, cr):
-        W, pad = WIDTH, 16
+        pad = 16
+        cols = self.grid_columns()
+        cw = WIDTH - 2 * pad   # one server card, as wide as the single-column widget's content
+        W = 2 * pad + cols * cw + (cols - 1) * GRID_GAP
         y = 12
         bx_close = W - pad - 14
         bx_min = bx_close - 24
@@ -3180,14 +3377,38 @@ class Widget(Gtk.Window):
             self.text(cr, "Chưa có server nào.", pad, y, 12, C_TITLE)
             y += 20
             y += self.pill(cr, "add", "+ Thêm server", pad, y + 4, "#FF2EA043", "#FF3FB950") + 4
-        for i, s in enumerate(self.servers):
-            if i > 0:
+        # servers in rows of `cols` cards, top-aligned; the separator line goes between rows only
+        for r in range(0, len(self.servers), cols):
+            if r > 0:
                 cr.set_source_rgba(*C_SEP)
                 cr.rectangle(pad, y + 8, W - 2 * pad, 1)
                 cr.fill()
                 y += 21
-            y = self.draw_server(cr, s, y, W, pad)
+            bottom = y
+            for j, s in enumerate(self.servers[r:r + cols]):
+                bottom = max(bottom, self.draw_card_at(cr, s, y, j * (cw + GRID_GAP), pad))
+            y = bottom
         return W, y + 14
+
+    def draw_card_at(self, cr, s, y, off, pad):
+        """Draw one server card shifted `off` px to the right (a grid column): it is drawn as in the
+        single-column widget, and the click / tooltip areas it adds are moved by the same amount."""
+        keys = set(self.hits)
+        n_tips, n_charts = len(self.tips), len(self.chart_hits)
+        cr.save()
+        cr.translate(off, 0)
+        try:
+            end = self.draw_server(cr, s, y, WIDTH, pad)
+        finally:
+            cr.restore()
+        if off:
+            for k in set(self.hits) - keys:
+                x0, y0, w0, h0 = self.hits[k]
+                self.hits[k] = (x0 + off, y0, w0, h0)
+            self.tips[n_tips:] = [((x0 + off, y0, w0, h0), t) for (x0, y0, w0, h0), t in self.tips[n_tips:]]
+            self.chart_hits[n_charts:] = [((x0 + off, y0, w0, h0), t)
+                                          for (x0, y0, w0, h0), t in self.chart_hits[n_charts:]]
+        return end
 
     def bar_row(self, cr, label, pct, rtext, thr, y, W, pad):
         pw, _ = self.text(cr, f"{pct:.0f}%", W - pad, y, 12, C_TITLE, right=True)

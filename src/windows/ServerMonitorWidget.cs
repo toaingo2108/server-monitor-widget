@@ -477,7 +477,10 @@ echo ""@end""
         double setLeft = -1, setTop = -1, setScale = 1.0;
         bool setTopmost = true, setCollapsed = false, setNotify = true;
         int setInterval = 30, setCpu = 90, setRam = 90, setDisk = 90;
-        MenuItem miSize;
+        int setColumns = 0;   // 0 = automatic (by number of servers), else 1..4
+        MenuItem miSize, miLayout;
+        ComboBox settingsColsCombo;
+        static readonly string[] LayoutNames = { "Tự động", "1 cột", "2 cột", "3 cột", "4 cột" };
         DispatcherTimer checkTimer, applyTimer, noteTimer;
         readonly HashSet<Server> pendingRecheck = new HashSet<Server>();
         readonly Queue<string[]> notes = new Queue<string[]>();
@@ -657,6 +660,7 @@ echo ""@end""
             if (Get(d, "Collapsed") is bool) setCollapsed = (bool)Get(d, "Collapsed");
             if (Get(d, "Notify") is bool) setNotify = (bool)Get(d, "Notify");
             if (Get(d, "Scale") != null) setScale = Math.Max(0.5, Math.Min(2.5, ToDouble(Get(d, "Scale"))));
+            if (Get(d, "Columns") != null) setColumns = Math.Max(0, Math.Min(4, (int)ToDouble(Get(d, "Columns"))));
             if (Get(d, "Interval") != null) setInterval = Math.Max(10, Math.Min(3600, (int)ToDouble(Get(d, "Interval"))));
             Func<string, int, int> thr = (k, def) => Get(d, k) != null ? Math.Max(50, Math.Min(99, (int)ToDouble(Get(d, k)))) : def;
             setCpu = thr("Cpu", 90); setRam = thr("Ram", 90); setDisk = thr("Disk", 90);
@@ -692,7 +696,7 @@ echo ""@end""
                 var d = new Dict {
                     { "Left", setLeft }, { "Top", setTop }, { "Topmost", setTopmost }, { "Collapsed", setCollapsed }, { "Scale", setScale },
                     { "Interval", setInterval }, { "Cpu", setCpu }, { "Ram", setRam }, { "Disk", setDisk }, { "Notify", setNotify },
-                    { "Servers", list } };
+                    { "Columns", setColumns }, { "Servers", list } };
                 File.WriteAllText(SettingsFile, js.Serialize(d), new UTF8Encoding(false));
             }
             catch { }
@@ -800,6 +804,15 @@ echo ""@end""
                 miSize.Items.Add(mi);
             }
             menu.Items.Add(miSize);
+            miLayout = new MenuItem { Header = "Bố cục" };
+            for (int i = 0; i < LayoutNames.Length; i++)
+            {
+                int v = i;
+                var mi = new MenuItem { Header = LayoutNames[i], IsCheckable = true, IsChecked = v == setColumns };
+                mi.Click += delegate { SetColumns(v); };
+                miLayout.Items.Add(mi);
+            }
+            menu.Items.Add(miLayout);
             menu.Items.Add(miTop);
             menu.Items.Add(miAuto);
             menu.Items.Add(miShortcut);
@@ -807,6 +820,68 @@ echo ""@end""
             menu.Items.Add(miExit);
             updater.AddToWpfMenu(menu);
             Win.ContextMenu = menu;
+        }
+
+        void SetColumns(int v)
+        {
+            v = Math.Max(0, Math.Min(4, v));
+            if (miLayout != null)
+                for (int i = 0; i < miLayout.Items.Count; i++) ((MenuItem)miLayout.Items[i]).IsChecked = i == v;
+            if (settingsColsCombo != null && settingsColsCombo.SelectedIndex != v) settingsColsCombo.SelectedIndex = v;
+            if (v == setColumns) return;
+            setColumns = v;
+            SaveSettings();
+            UpdateUI();
+        }
+
+        // work area (in WPF units) of the monitor the widget is on
+        Rect MonitorWorkArea()
+        {
+            try
+            {
+                double sx = 1, sy = 1;
+                var src = PresentationSource.FromVisual(Win);
+                if (src != null && src.CompositionTarget != null) { sx = src.CompositionTarget.TransformToDevice.M11; sy = src.CompositionTarget.TransformToDevice.M22; }
+                double w = Win.ActualWidth > 0 ? Win.ActualWidth : ExpandedWidth * setScale;
+                double h = Win.ActualHeight > 0 ? Win.ActualHeight : 100;
+                var center = new System.Drawing.Point((int)((Win.Left + w / 2) * sx), (int)((Win.Top + h / 2) * sy));
+                var wa = System.Windows.Forms.Screen.FromPoint(center).WorkingArea;
+                return new Rect(wa.Left / sx, wa.Top / sy, wa.Width / sx, wa.Height / sy);
+            }
+            catch { return SystemParameters.WorkArea; }
+        }
+
+        const double CellGap = 16;   // between grid columns (unscaled)
+
+        int GridColumns(Rect wa)
+        {
+            int n = servers.Count;
+            int c = setColumns > 0 ? setColumns : n <= 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4;
+            c = Math.Min(c, Math.Max(1, n));
+            // the whole width must fit in 95 % of the monitor
+            int max = (int)Math.Floor((wa.Width * 0.95 / setScale - ExpandedWidth) / (ChartW + CellGap)) + 1;
+            return Math.Max(1, Math.Min(c, max));
+        }
+
+        static Style thinScroll;
+        static Style ThinScrollBar()
+        {
+            if (thinScroll == null)
+                thinScroll = (Style)XamlReader.Parse(
+@"<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ScrollBar'>
+  <Setter Property='Width' Value='8'/>
+  <Setter Property='MinWidth' Value='8'/>
+  <Setter Property='Template'><Setter.Value>
+    <ControlTemplate TargetType='ScrollBar'>
+      <Track x:Name='PART_Track' IsDirectionReversed='True'>
+        <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType='Thumb'>
+          <Border CornerRadius='4' Background='#45FFFFFF' Margin='1,0,1,0'/>
+        </ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+      </Track>
+    </ControlTemplate>
+  </Setter.Value></Setter>
+</Style>");
+            return thinScroll;
         }
 
         void SetScale(double s)
@@ -1210,12 +1285,16 @@ if ($LASTEXITCODE -eq 0) {
             cs.SelectionChanged += delegate { if (cs.SelectedIndex >= 0 && cs.SelectedIndex < Scales.Length) SetScale(Scales[cs.SelectedIndex]); };
             root.Children.Add(SettingRow("Kích thước hiển thị của widget", cs, 12));
 
+            var cl = settingsColsCombo = Combo(LayoutNames, setColumns, 135);
+            cl.SelectionChanged += delegate { if (cl.SelectedIndex >= 0) SetColumns(cl.SelectedIndex); };
+            root.Children.Add(SettingRow("Bố cục (nhiều server xếp thành lưới ngang)", cl, 12));
+
             var done = Btn("Xong", "#30FFFFFF", "#45FFFFFF", delegate { w.Close(); });
             done.HorizontalAlignment = HorizontalAlignment.Right; done.Margin = new Thickness(0, 14, 0, 0);
             root.Children.Add(done);
 
             w.Content = root;
-            w.Closed += delegate { settingsWin = null; settingsList = null; settingsScroll = null; settingsStatus.Clear(); };
+            w.Closed += delegate { settingsWin = null; settingsList = null; settingsScroll = null; settingsColsCombo = null; settingsStatus.Clear(); };
             settingsWin = w;
             RebuildSettings();
             w.Show();
@@ -1949,7 +2028,9 @@ if ($LASTEXITCODE -eq 0) {
                 minIcon.Text = "—";
                 rings.Visibility = Visibility.Collapsed;
                 Win.SizeToContent = SizeToContent.Height;
-                Win.Width = ExpandedWidth * setScale;
+                var wa = MonitorWorkArea();
+                int cols = GridColumns(wa);
+                double width = ExpandedWidth + (cols - 1) * (ChartW + CellGap);
 
                 body.Children.Clear();
                 if (servers.Count == 0)
@@ -1960,11 +2041,30 @@ if ($LASTEXITCODE -eq 0) {
                     add.CornerRadius = new CornerRadius(14); add.Margin = new Thickness(0, 10, 0, 2);
                     body.Children.Add(add);
                 }
-                for (int i = 0; i < servers.Count; i++)
+                // servers in a grid: row by row, left to right, cards top-aligned
+                var grid = new StackPanel();
+                for (int i = 0; i < servers.Count; i += cols)
                 {
-                    if (i > 0) body.Children.Add(new Border { Height = 1, Background = B("#20FFFFFF"), Margin = new Thickness(0, 12, 0, 10) });
-                    body.Children.Add(ServerSection(servers[i]));
+                    if (i > 0) grid.Children.Add(new Border { Height = 1, Background = B("#20FFFFFF"), Margin = new Thickness(0, 12, 0, 10) });
+                    var row = new StackPanel { Orientation = Orientation.Horizontal };
+                    for (int j = i; j < Math.Min(i + cols, servers.Count); j++)
+                        row.Children.Add(new Border { Width = ChartW, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(j > i ? CellGap : 0, 0, 0, 0), Child = ServerSection(servers[j]) });
+                    grid.Children.Add(row);
                 }
+                if (servers.Count > 0)
+                {
+                    // taller than ~88 % of the screen: the server area scrolls (header stays)
+                    double maxH = Math.Max(200, wa.Height * 0.88 / setScale - 60);
+                    grid.Measure(new Size(width, double.PositiveInfinity));
+                    if (grid.DesiredSize.Height > maxH)
+                    {
+                        var sv = new ScrollViewer { Content = grid, MaxHeight = maxH, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Margin = new Thickness(0, 0, -12, 0) };
+                        sv.Resources.Add(typeof(System.Windows.Controls.Primitives.ScrollBar), ThinScrollBar());
+                        body.Children.Add(sv);
+                    }
+                    else body.Children.Add(grid);
+                }
+                Win.Width = width * setScale;
             }
             reloadBtn.Opacity = servers.Any(x => x.Checking) ? 0.5 : 1;
             UpdateTray();
