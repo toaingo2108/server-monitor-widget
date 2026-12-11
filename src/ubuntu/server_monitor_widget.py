@@ -401,9 +401,9 @@ function drawSeries(cr, segs, t0, w, h, idx, maxv, color, fillAlpha) {
     }
 }
 
-function chartArea(height, draw, empty) {
-    const box = new St.Widget({layout_manager: new Clutter.BinLayout(), width: CARD_W, height});
-    const area = new St.DrawingArea({width: CARD_W, height});
+function chartArea(height, draw, empty, width = CARD_W) {
+    const box = new St.Widget({layout_manager: new Clutter.BinLayout(), width, height});
+    const area = new St.DrawingArea({width, height});
     area.connect('repaint', a => {
         const cr = a.get_context();
         const [w, h] = a.get_surface_size();
@@ -436,37 +436,37 @@ function charts(st) {
         .filter(r => Array.isArray(r) && r.length >= 5 && Number(r[0]) >= t0);
     const segs = segments(rows, 3 * (st.interval || 30));
     const empty = rows.length < 2;
-    const box = new St.BoxLayout({vertical: true, style_class: 'smw-charts', width: CARD_W});
+    // compact for the top bar: the two charts side by side, 60 minutes each
+    const HW = Math.floor((CARD_W - 12) / 2);
+    const box = new St.BoxLayout({style_class: 'smw-charts', width: CARD_W});
+    const c1 = new St.BoxLayout({vertical: true, width: HW});
+    const c2 = new St.BoxLayout({vertical: true, width: HW, style: 'margin-left: 12px;'});
+    box.add_child(c1);
+    box.add_child(c2);
 
     const h1 = new St.BoxLayout({style_class: 'smw-chart-head'});
-    h1.add_child(label('CPU · RAM — 60 phút', 'smw-tiny', {x_expand: true}));
-    h1.add_child(markup(`<span foreground="${CPU_C}">●</span> CPU   <span foreground="${RAM_C}">●</span> RAM`, 'smw-tiny'));
-    box.add_child(h1);
-    box.add_child(chartArea(34, (cr, w, h) => {
+    h1.add_child(markup(`<span foreground="${CPU_C}">●</span> CPU  <span foreground="${RAM_C}">●</span> RAM  60 phút`, 'smw-tiny'));
+    c1.add_child(h1);
+    c1.add_child(chartArea(30, (cr, w, h) => {
         drawFrame(cr, w, h, true);
         if (empty) return;
         drawSeries(cr, segs, t0, w, h, 1, 100, CPU_C, 0.15);
         drawSeries(cr, segs, t0, w, h, 2, 100, RAM_C, 0);
-    }, empty));
+    }, empty, HW));
 
     const peak = rows.reduce((m, r) => Math.max(m, Number(r[3]) || 0, Number(r[4]) || 0), 0);
     const h2 = new St.BoxLayout({style_class: 'smw-chart-head'});
     h2.add_child(markup(`Mạng  <span foreground="${RX_C}">↓</span> <span foreground="${TX_C}">↑</span>`, 'smw-tiny'));
     h2.get_first_child().x_expand = true;
     if (rows.length) h2.add_child(label(`đỉnh ${fmtRate(peak)}`, 'smw-tiny'));
-    box.add_child(h2);
+    c2.add_child(h2);
     const maxv = Math.max(peak, 10240);
-    box.add_child(chartArea(26, (cr, w, h) => {
+    c2.add_child(chartArea(30, (cr, w, h) => {
         drawFrame(cr, w, h, false);
         if (empty) return;
         drawSeries(cr, segs, t0, w, h, 3, maxv, RX_C, 0);
         drawSeries(cr, segs, t0, w, h, 4, maxv, TX_C, 0);
-    }, false));
-
-    const foot = new St.BoxLayout();
-    foot.add_child(label('-60 phút', 'smw-tiny', {x_expand: true}));
-    foot.add_child(label('bây giờ', 'smw-tiny'));
-    box.add_child(foot);
+    }, false, HW));
     return box;
 }
 
@@ -646,17 +646,46 @@ class ServerMonitorIndicator extends PanelMenu.Button {
         this._card(label('Server status', 'smw-title'));
         if (!this._servers.length)
             this._card(label('Chưa có server nào. Bấm "Cài đặt" để thêm.', 'smw-dim'));
+        // servers go in a scroll view so a long list never runs off the screen
+        const list = new PopupMenu.PopupMenuSection();
         this._servers.forEach((sv, i) => {
-            if (i > 0) this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-            this._card(this._serverBox(sv));
+            if (i > 0) list.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+            const item = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
+            if ('HIDDEN' in PopupMenu.Ornament) item.setOrnament(PopupMenu.Ornament.HIDDEN);
+            item.add_child(this._serverBox(sv));
+            list.addMenuItem(item);
         });
+        if (this._servers.length) {
+            const scroll = new St.ScrollView({
+                hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.AUTOMATIC,
+                overlay_scrollbars: true,
+            });
+            let maxH = 600;
+            try {
+                const wa = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
+                const sf = St.ThemeContext.get_for_stage(global.stage).scale_factor || 1;
+                maxH = Math.max(240, Math.floor(wa.height / sf * 0.72));
+            } catch (e) {
+                console.error(`Server Monitor: ${e}`);
+            }
+            scroll.set_style(`max-height: ${maxH}px;`);
+            if (scroll.set_child) scroll.set_child(list.actor);   // GNOME 46+
+            else scroll.add_actor(list.actor);                    // GNOME 45
+            const holder = new PopupMenu.PopupMenuSection();
+            holder.actor.add_child(scroll);
+            this.menu.addMenuItem(holder);
+            this._list = list;   // keep the section alive (its items live inside the scroll view)
+        }
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        const upd = (readJson('app.json') || {}).update;
-        if (upd)
-            this.menu.addAction(`⬆  Cập nhật lên ${upd}`, () => this._ext.openWidget('update'));
+        const app = readJson('app.json') || {};
+        // install a new version right from here: the widget checks / shows its update dialog
+        this.menu.addAction(app.update ? `⬆  Cập nhật lên ${app.update}` : '⬆  Kiểm tra cập nhật',
+            () => this._ext.openWidget('update'));
         this.menu.addAction('⟳  Kiểm tra lại ngay', () => this._ext.signalWidget('USR2'));
         this.menu.addAction('⚙  Cài đặt', () => this._ext.openWidget('settings'));
         this.menu.addAction('▢  Mở widget', () => this._ext.openWidget());
+        if (app.version)
+            this._card(label(`Phiên bản ${app.version}`, 'smw-dim'));
     }
 });
 
@@ -2181,7 +2210,11 @@ class Widget(Gtk.Window):
         if read_json(CFG_DIR / "app.json") != st:
             write_json(CFG_DIR / "app.json", st)
     def dialog_parent(self):
-        return self.settings_win or self
+        # a hidden parent (widget closed to the top bar) would keep dialogs from showing up front
+        for w in (self.settings_win, self):
+            if w is not None and w.get_visible():
+                return w
+        return None
 
     # ----- checking -----
     def on_tick(self):
@@ -2356,7 +2389,16 @@ class Widget(Gtk.Window):
             cmd_file.unlink()
         except OSError:
             cmd = ""
-        self.run_command(cmd)
+        try:
+            self.run_command(cmd)
+        except Exception as e:
+            import traceback
+            try:
+                with open(CFG_DIR / "error.log", "a", encoding="utf-8") as f:
+                    f.write(f"--- {datetime.now().isoformat(timespec='seconds')} command {cmd!r}\n{traceback.format_exc()}\n")
+            except OSError:
+                pass
+            self.info(f"Không mở được ({cmd}): {e}\nChi tiết: {CFG_DIR / 'error.log'}")
         return True
 
     def run_command(self, cmd):
