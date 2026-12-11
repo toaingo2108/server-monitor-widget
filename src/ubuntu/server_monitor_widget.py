@@ -510,11 +510,23 @@ class ServerMonitorIndicator extends PanelMenu.Button {
         });
         b.set_style(`width: ${s}px; height: ${s}px; min-width: ${s}px; min-height: ${s}px; ` +
             `padding: 0; border-radius: ${this._px(4)}px;`);
-        const l = new St.Label({
-            text: glyph, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
-            x_expand: true, y_expand: true,
-        });
-        l.set_style(`font-size: ${this._px(size)}px; color: ${color};`);
+        // "icon:<name>": a symbolic theme icon (same size and baseline for every button);
+        // anything else is drawn as text
+        let l;
+        if (glyph.startsWith('icon:')) {
+            l = new St.Icon({
+                icon_name: glyph.slice(5), icon_size: Math.round(this._S * (size + 3)),
+                x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
+                x_expand: true, y_expand: true,
+            });
+            l.set_style(`color: ${color};`);
+        } else {
+            l = new St.Label({
+                text: glyph, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
+                x_expand: true, y_expand: true,
+            });
+            l.set_style(`font-size: ${this._px(size)}px; color: ${color};`);
+        }
         b.set_child(l);
         b._smwTip = tip;
         if (tip) b.accessible_name = tip;
@@ -553,14 +565,14 @@ class ServerMonitorIndicator extends PanelMenu.Button {
         const ver = app.version ? `Phiên bản ${app.version}` : 'Phiên bản';
         // ⬆ blue when a new version is known; otherwise it checks for one (widget command "update")
         const buttons = [
-            this._icon('⬆', 12, () => this._run('update'), app.update ? BLUE : C_ICON,
+            this._icon('icon:go-up-symbolic', 12, () => this._run('update'), app.update ? BLUE : C_ICON,
                 app.update ? `Cập nhật lên ${app.update}` : `${ver} · Kiểm tra cập nhật`),
-            this._icon('⚙', 13, () => this._run('settings'), C_ICON, 'Cài đặt'),
-            this._icon('⟳', 13, () => {
+            this._icon('icon:emblem-system-symbolic', 12, () => this._run('settings'), C_ICON, 'Cài đặt'),
+            this._icon('icon:view-refresh-symbolic', 12, () => {
                 this.menu.close();
                 this._ext.signalWidget('USR2');
             }, C_ICON, 'Kiểm tra lại ngay'),
-            this._icon('▢', 11, () => this._run(''), C_ICON, 'Mở widget'),
+            this._icon('icon:window-restore-symbolic', 12, () => this._run(''), C_ICON, 'Mở widget'),
         ];
         // the shell has no tooltips for menu content: the title shows the hovered button's hint
         for (const b of buttons) {
@@ -696,8 +708,8 @@ class ServerMonitorIndicator extends PanelMenu.Button {
         const name = this._text(sv.name, 12, '#ffffff', {bold: true, style: ` max-width: ${P(180)}px;`});
         head.add_child(name);
         head.add_child(this._text(sv.target && sv.target !== sv.name ? sv.target : '', 10.5, C_DIM, {expand: true}));
-        head.add_child(this._icon('☰', 11, () => this._run(`manage:${sv.id}`), C_ICON, 'Quản lý dịch vụ và container'));
-        head.add_child(this._icon('>_', 10, () => this._run(`term:${sv.id}`), C_ICON, `Mở SSH tới ${sv.target || sv.name}`));
+        head.add_child(this._icon('icon:open-menu-symbolic', 11, () => this._run(`manage:${sv.id}`), C_ICON, 'Quản lý dịch vụ và container'));
+        head.add_child(this._icon('icon:utilities-terminal-symbolic', 11, () => this._run(`term:${sv.id}`), C_ICON, `Mở SSH tới ${sv.target || sv.name}`));
         box.add_child(head);
 
         const d = st.data;
