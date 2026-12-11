@@ -967,8 +967,24 @@ def top_bar_running():
         return False
 
 
-def set_top_bar(on):
-    """Returns None on success, else an error message."""
+def top_bar_error():
+    """The error GNOME recorded when loading the extension (state ERROR), or ""."""
+    try:
+        proxy = Gio.DBusProxy.new_for_bus_sync(
+            Gio.BusType.SESSION, Gio.DBusProxyFlags.NONE, None, "org.gnome.Shell.Extensions",
+            "/org/gnome/Shell/Extensions", "org.gnome.Shell.Extensions", None)
+        info = proxy.call_sync("GetExtensionInfo", GLib.Variant("(s)", (EXT_UUID,)),
+                               Gio.DBusCallFlags.NONE, 2000, None).unpack()[0]
+        return str(info.get("error") or "") if info.get("state") == 3 else ""
+    except Exception:
+        return ""
+
+
+# shared by Claude Usage Widget and Server Monitor Widget: when one restarted GNOME Shell
+SHELL_RESTART_STAMP = Path.home() / ".cache" / "gnome-widgets-shell-restart"
+
+
+def set_top_bar(on):    """Returns None on success, else an error message."""
     s = shell_settings()
     if s is None:
         return "Không tìm thấy GNOME Shell trên máy này."
@@ -2084,10 +2100,24 @@ class Widget(Gtk.Window):
         self._applying = True
 
         def work():
+            # one GNOME restart reloads every extension: if the other widget (Claude Usage /
+            # Server Monitor) just restarted it, don't press Alt+F2 again, only wait for it
             try:
-                err = restart_gnome_shell()
-            except Exception as e:
-                err = str(e)
+                recent = time.time() - SHELL_RESTART_STAMP.stat().st_mtime < 45
+            except OSError:
+                recent = False
+            if recent:
+                err = None
+            else:
+                try:
+                    SHELL_RESTART_STAMP.parent.mkdir(parents=True, exist_ok=True)
+                    SHELL_RESTART_STAMP.write_text(str(os.getpid()), encoding="utf-8")
+                except OSError:
+                    pass
+                try:
+                    err = restart_gnome_shell()
+                except Exception as e:
+                    err = str(e)
             GLib.idle_add(self.on_top_bar_applied, err)
         threading.Thread(target=work, daemon=True).start()
         return False
@@ -2099,13 +2129,26 @@ class Widget(Gtk.Window):
                       "Đăng xuất rồi đăng nhập lại 1 lần là server sẽ hiện trên thanh trên cùng.")
             return False
 
+        # GNOME takes a few seconds to come back (longer on a slow machine / VM): poll up to 40 s
+        tries = {"n": 0}
+
         def verify():
+            tries["n"] += 1
+            if not top_bar_needs_reload() and top_bar_running():
+                self._applying = False
+                return False
+            if tries["n"] < 20:
+                return True
             self._applying = False
-            if top_bar_needs_reload() or not top_bar_running():
+            err = top_bar_error()
+            if err:
+                self.info("Tiện ích trên thanh trên cùng bị lỗi khi nạp:\n" + err[:400] +
+                          "\n\nHãy chụp màn hình thông báo này gửi người phát triển.")
+            else:
                 self.info("Thanh trên cùng chưa nạp được tiện ích.\n"
-                          "Đăng xuất rồi đăng nhập lại 1 lần để hoàn tất.")
+                          "Chuột phải widget → \"Nạp lại thanh trên cùng\", hoặc đăng xuất rồi đăng nhập lại 1 lần.")
             return False
-        GLib.timeout_add_seconds(8, verify)
+        GLib.timeout_add_seconds(2, verify)
         return False
 
     def add_app_menu(self):
