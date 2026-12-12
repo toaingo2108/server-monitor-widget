@@ -1029,6 +1029,79 @@ def top_bar_error():
 # shared by Claude Usage Widget and Server Monitor Widget: when one restarted GNOME Shell
 SHELL_RESTART_STAMP = Path.home() / ".cache" / "gnome-widgets-shell-restart"
 
+# ---- Wayland -> X11 -------------------------------------------------------------------------
+# On Wayland GNOME cannot reload the top-bar code without a re-login, and windows cannot place
+# themselves (dragging / keep-on-screen). Switch this user's login session to X11 once, through
+# AccountsService (the same setting as the gear on the login screen: no password, only this
+# user), then offer to log out. Shared by both widgets, so only the first one asks.
+X11_SWITCH_STAMP = Path.home() / ".cache" / "gnome-widgets-x11-switched"
+
+
+def xorg_session_name():
+    for name in ("ubuntu-xorg", "gnome-xorg"):
+        for d in ("/usr/share/xsessions", "/usr/local/share/xsessions"):
+            if os.path.exists(os.path.join(d, name + ".desktop")):
+                return name
+    return None
+
+
+def switch_login_to_x11():
+    """Returns None on success, else an error message."""
+    name = xorg_session_name()
+    if not name:
+        return "máy này không có phiên X11 (Xorg)"
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        path = bus.call_sync("org.freedesktop.Accounts", "/org/freedesktop/Accounts", "org.freedesktop.Accounts",
+                             "FindUserById", GLib.Variant("(x)", (os.getuid(),)), GLib.VariantType("(o)"),
+                             Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+    except Exception as e:
+        return f"không gọi được AccountsService ({e})"
+    ok, err = False, ""
+    for method, value in (("SetSession", name), ("SetSessionType", "x11"), ("SetXSession", name)):
+        try:
+            bus.call_sync("org.freedesktop.Accounts", path, "org.freedesktop.Accounts.User", method,
+                          GLib.Variant("(s)", (value,)), None,
+                          Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION, 60000, None)
+            if method != "SetSessionType":
+                ok = True
+        except Exception as e:
+            err = str(e)
+    return None if ok else f"không đổi được phiên đăng nhập ({err})"
+
+
+def maybe_switch_to_x11(w):
+    if TEST_HOME or os.environ.get("XDG_SESSION_TYPE", "").lower() != "wayland":
+        return False
+    if X11_SWITCH_STAMP.exists():
+        return False   # done once already (or the user went back to Wayland on purpose)
+    if switch_login_to_x11():
+        return False   # no X11 session on this machine: the widget still works on Wayland
+    try:
+        X11_SWITCH_STAMP.parent.mkdir(parents=True, exist_ok=True)
+        X11_SWITCH_STAMP.write_text(str(int(time.time())), encoding="utf-8")
+    except OSError:
+        pass
+    d = Gtk.MessageDialog(transient_for=w.dialog_parent(), modal=True, message_type=Gtk.MessageType.INFO,
+                          buttons=Gtk.ButtonsType.NONE,
+                          text="Đã chuyển máy sang phiên X11 để widget và thanh trên cùng chạy đầy đủ.")
+    d.format_secondary_text("Thay đổi có hiệu lực sau khi đăng xuất rồi đăng nhập lại. "
+                            "GNOME sẽ hỏi xác nhận trước khi đăng xuất, kịp lưu việc đang làm.")
+    d.add_buttons("Để sau", Gtk.ResponseType.CANCEL, "Đăng xuất ngay", Gtk.ResponseType.OK)
+    d.set_default_response(Gtk.ResponseType.OK)
+    d.set_keep_above(True)
+    d.set_position(Gtk.WindowPosition.CENTER)
+    d.connect("map", lambda x: GLib.idle_add(raise_window, x))
+    resp = d.run()
+    d.destroy()
+    if resp == Gtk.ResponseType.OK:
+        try:
+            subprocess.Popen(["gnome-session-quit", "--logout"], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+    return False
+
 
 def set_top_bar(on):
     """Returns None on success, else an error message."""
@@ -2120,6 +2193,8 @@ class Widget(Gtk.Window):
         if self._applying or not top_bar_needs_reload():
             return False
         if not self.is_x11():
+            if not X11_SWITCH_STAMP.exists() and xorg_session_name():
+                return False   # maybe_switch_to_x11 moves this user to X11 and offers to log out
             self.info("Để server hiện trên thanh trên cùng: đăng xuất rồi đăng nhập lại 1 lần "
                       "(máy đang dùng phiên Wayland nên không tự áp dụng được).")
             return False
@@ -4097,6 +4172,7 @@ def main():
     elif not background:
         w.show_all()
         GLib.timeout_add(2500, w.check_top_bar)
+    GLib.timeout_add_seconds(4, maybe_switch_to_x11, w)
     if "--updated" in sys.argv[1:]:
         GLib.timeout_add_seconds(2, lambda: send_notification(APP_TITLE, f"Đã cập nhật lên {APP_VERSION}.") or False)
         if background:
