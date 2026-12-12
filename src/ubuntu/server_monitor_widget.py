@@ -1005,6 +1005,15 @@ def raise_window(w):
     return False
 
 
+def work_area_height():
+    """Usable height of the primary monitor (without the top bar / dock), in GTK pixels."""
+    try:
+        disp = Gdk.Display.get_default()
+        mon = disp.get_primary_monitor() or disp.get_monitor(0)
+        return mon.get_workarea().height
+    except Exception:
+        return 700
+
 def raise_new_windows(before):
     for w in Gtk.Window.list_toplevels():
         if (w.get_visible() and id(w) not in before
@@ -2949,60 +2958,50 @@ class Widget(Gtk.Window):
             raise_window(self.settings_win)
             return
         w = Gtk.Window(title="Cài đặt server - Server Monitor Widget")
-        w.set_default_size(620, -1)
-        w.set_resizable(False)
+        w.set_default_size(720, -1)
+        w.set_resizable(True)   # drag the edges; the server list scrolls when it is made shorter
         w.set_keep_above(True)
         w.set_position(Gtk.WindowPosition.CENTER)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        # everything but the bottom buttons scrolls when the screen is too short for it
+        body_scroll = Gtk.ScrolledWindow()
+        body_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        body_scroll.set_propagate_natural_height(True)
+        body_scroll.set_max_content_height(max(260, work_area_height() - 150))
+        body_scroll.set_min_content_height(160)
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         root.set_border_width(16)
         title = Gtk.Label(xalign=0)
         title.set_markup("<b><big>Server đang theo dõi</big></b>")
         root.pack_start(title, False, False, 0)
-        intro = Gtk.Label(label="Widget kết nối bằng SSH key (không lưu mật khẩu) và chỉ đọc số liệu, "
-                                "không cài gì lên server. Chưa có key: bấm \"Thiết lập SSH key\".", xalign=0)
+        intro = Gtk.Label(label="Kết nối bằng SSH key (không lưu mật khẩu), chỉ đọc số liệu, không cài gì lên server. "
+                                "Chưa có key: bấm \"Thiết lập SSH key\".", xalign=0)
         intro.set_line_wrap(True)
-        intro.set_max_width_chars(80)
+        intro.set_max_width_chars(90)
         root.pack_start(intro, False, False, 0)
 
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroll.set_propagate_natural_height(True)
-        scroll.set_max_content_height(440)
         self.settings_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        scroll.add(self.settings_list)
-        root.pack_start(scroll, False, False, 4)
-
-        b = Gtk.Button(label="+ Thêm server")
-        b.connect("clicked", lambda *_: self.add_server())
-        row = Gtk.Box()
-        row.pack_start(b, False, False, 0)
-        root.pack_start(row, False, False, 4)
+        root.pack_start(self.settings_list, False, False, 4)
 
         root.pack_start(Gtk.Separator(), False, False, 4)
-        grid = Gtk.Grid(column_spacing=12, row_spacing=8)
+        # two label + control pairs per row
+        grid = Gtk.Grid(column_spacing=10, row_spacing=8)
 
-        def left(text):
+        def put(text, ctl, col, row):
             lbl = Gtk.Label(label=text, xalign=0)
             lbl.set_hexpand(True)
-            return lbl
+            grid.attach(lbl, col * 2, row, 1, 1)
+            grid.attach(ctl, col * 2 + 1, row, 1, 1)
+            if col == 0:
+                ctl.set_margin_end(14)
 
-        grid.attach(left("Kiểm tra mỗi"), 0, 0, 1, 1)
         combo = Gtk.ComboBoxText()
         for v in INTERVALS:
             combo.append_text("1 phút" if v == 60 else f"{v} giây")
         combo.set_active(INTERVALS.index(self.interval))
         combo.connect("changed", lambda c: c.get_active() >= 0 and self.set_option("interval", INTERVALS[c.get_active()]))
-        grid.attach(combo, 1, 0, 1, 1)
+        put("Kiểm tra mỗi", combo, 0, 0)
 
-        for i, (key, text) in enumerate((("cpu", "Cảnh báo khi CPU ≥ (%)"), ("ram", "Cảnh báo khi RAM ≥ (%)"),
-                                         ("disk", "Cảnh báo khi disk ≥ (%)"))):
-            grid.attach(left(text), 0, 1 + i, 1, 1)
-            spin = Gtk.SpinButton.new_with_range(50, 99, 1)
-            spin.set_value(self.settings[key])
-            spin.connect("value-changed", lambda sp, k=key: self.set_option(k, int(sp.get_value())))
-            grid.attach(spin, 1, 1 + i, 1, 1)
-
-        grid.attach(left("Kích thước hiển thị của widget"), 0, 4, 1, 1)
         size = Gtk.ComboBoxText()
         for v in SCALES:
             size.append_text(scale_text(v))
@@ -3010,26 +3009,37 @@ class Widget(Gtk.Window):
         if idx >= 0:
             size.set_active(idx)
         size.connect("changed", lambda c: c.get_active() >= 0 and self.set_scale(SCALES[c.get_active()]))
-        grid.attach(size, 1, 4, 1, 1)
+        put("Kích thước widget", size, 1, 0)
 
-        grid.attach(left("Bố cục (số cột server khi mở rộng)"), 0, 5, 1, 1)
+        spins = {}
+        for key in ("cpu", "ram", "disk"):
+            spin = Gtk.SpinButton.new_with_range(50, 99, 1)
+            spin.set_value(self.settings[key])
+            spin.connect("value-changed", lambda sp, k=key: self.set_option(k, int(sp.get_value())))
+            spins[key] = spin
+        put("Cảnh báo CPU ≥ %", spins["cpu"], 0, 1)
+
         cols = Gtk.ComboBoxText()
         for c in COLUMN_CHOICES:
             cols.append_text(columns_text(c))
         cols.set_active(COLUMN_CHOICES.index(self.settings["columns"]))
         cols.connect("changed", lambda c: c.get_active() >= 0 and self.set_columns(COLUMN_CHOICES[c.get_active()]))
+        cols.set_tooltip_text("Số cột server khi mở rộng widget")
         self.settings_cols_combo = cols
-        grid.attach(cols, 1, 5, 1, 1)
+        put("Bố cục", cols, 1, 1)
+        put("Cảnh báo RAM ≥ %", spins["ram"], 0, 2)
+        put("Cảnh báo disk ≥ %", spins["disk"], 1, 2)
         root.pack_start(grid, False, False, 0)
 
+        checks = Gtk.Box(spacing=24)
         notify = Gtk.CheckButton(label="Thông báo khi có sự cố")
         notify.set_tooltip_text("Mất kết nối, CPU/RAM/disk vượt ngưỡng, dịch vụ không chạy, container dừng; "
                                 "và 1 thông báo khi đã ổn trở lại.")
         notify.set_active(bool(self.settings["notify"]))
         notify.connect("toggled", lambda c: self.set_option("notify", c.get_active()))
-        root.pack_start(notify, False, False, 0)
+        checks.pack_start(notify, False, False, 0)
 
-        bar = Gtk.CheckButton(label="Hiện server trên thanh trên cùng của Ubuntu")
+        bar = Gtk.CheckButton(label="Hiện trên thanh trên cùng của Ubuntu")
         bar.set_tooltip_text("Lần đầu bật có thể cần đăng xuất rồi đăng nhập lại. Cần Ubuntu 24.04 trở lên.")
         bar.set_active(self.mi_bar.get_active())
 
@@ -3040,14 +3050,22 @@ class Widget(Gtk.Window):
             if b.get_active() != self.mi_bar.get_active():
                 b.set_active(self.mi_bar.get_active())
         bar.connect("toggled", on_bar)
-        root.pack_start(bar, False, False, 0)
+        checks.pack_start(bar, False, False, 0)
+        root.pack_start(checks, False, False, 0)
 
+        body_scroll.add(root)
+        outer.pack_start(body_scroll, True, True, 0)
+        outer.pack_start(Gtk.Separator(), False, False, 0)
+        foot = Gtk.Box(spacing=8)
+        foot.set_border_width(12)
+        b = Gtk.Button(label="+ Thêm server")
+        b.connect("clicked", lambda *_: self.add_server())
+        foot.pack_start(b, False, False, 4)
         done = Gtk.Button(label="Xong")
         done.connect("clicked", lambda *_: w.destroy())
-        row = Gtk.Box()
-        row.pack_end(done, False, False, 0)
-        root.pack_start(row, False, False, 4)
-
+        foot.pack_end(done, False, False, 4)
+        outer.pack_start(foot, False, False, 0)
+        root = outer
         w.add(root)
         w.connect("destroy", self._on_settings_closed)
         self.settings_win = w
