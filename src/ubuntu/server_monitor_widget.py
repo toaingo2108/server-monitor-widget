@@ -1663,7 +1663,9 @@ fi
 def remote_action(kind, name, action):
     """The ssh remote command; always run by POSIX sh, whatever the user's login shell is."""
     tpl = REMOTE_ACTIONS[(kind, "log" if action == "log" else "act")]
-    cmd = tpl.replace("ACTION", action).replace("RXNAME", name.replace(".", "\\.")).replace("NAME", name)
+    # one pass, so a name that itself contains "NAME" / "ACTION" is not substituted again
+    subst = {"RXNAME": name.replace(".", "\\."), "NAME": name, "ACTION": action}
+    cmd = re.sub(r"RXNAME|NAME|ACTION", lambda m: subst[m.group(0)], tpl)
     return "sh -c " + shlex.quote(cmd)
 
 
@@ -3857,7 +3859,7 @@ class Widget(Gtk.Window):
 class ManageWindow(Gtk.Window):
     def __init__(self, widget, s):
         super().__init__(title="Server Monitor Widget")
-        self.widget, self.s = widget, s
+        self.app, self.s = widget, s
         self.filter = "all"        # all | running | stopped (Docker list)
         self.ct_scroll = None
         self._pending = None
@@ -3897,8 +3899,8 @@ class ManageWindow(Gtk.Window):
         self.show_all()
 
     def on_destroy(self, *_):
-        if self.widget.manage_wins.get(self.s.id) is self:
-            del self.widget.manage_wins[self.s.id]
+        if self.app.manage_wins.get(self.s.id) is self:
+            del self.app.manage_wins[self.s.id]
         if self._pending:
             GLib.source_remove(self._pending)
             self._pending = None
@@ -3908,7 +3910,7 @@ class ManageWindow(Gtk.Window):
         self.set_title(f"Quản lý {s.display} - Server Monitor Widget")
         self.title_lbl.set_markup(f"<b><big>{GLib.markup_escape_text(s.display)}</big></b>")
         self.target_lbl.set_markup(f'<span foreground="#888888">{GLib.markup_escape_text(s.target)}</span>')
-        self.widget._set_status_label(s, self.status_lbl)
+        self.app._set_status_label(s, self.status_lbl)
 
     @staticmethod
     def section(text):
@@ -3935,7 +3937,7 @@ class ManageWindow(Gtk.Window):
         for label, action in (("Khởi động lại", "restart"), ("Dừng" if ok else "Chạy", "stop" if ok else "start"),
                               ("Log", "log")):
             b = Gtk.Button(label=label)
-            b.connect("clicked", lambda _b, a=action: self.widget.server_action(self.s, kind, name, a, self))
+            b.connect("clicked", lambda _b, a=action: self.app.server_action(self.s, kind, name, a, self))
             box.pack_start(b, False, False, 0)
         return box
 
@@ -4037,7 +4039,8 @@ class ManageWindow(Gtk.Window):
                             if a is not None:
                                 a.set_value(keep)
                         return False
-                    GLib.idle_add(restore)
+                    # after the new list has its size, or the value would be clamped to 0
+                    GLib.timeout_add(80, restore)
 
         if not services and dk is None:
             lbl = Gtk.Label(label="Server này chưa có dịch vụ hay Docker để quản lý. "
