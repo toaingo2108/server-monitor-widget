@@ -1228,18 +1228,19 @@ if ($LASTEXITCODE -eq 0) {
             if (settingsWin != null) { settingsWin.Activate(); return; }
             var w = new Window
             {
-                Title = "Cài đặt server - " + AppName, Width = 500, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
+                Title = "Cài đặt server - " + AppName, Width = 500, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.CanResizeWithGrip, MinWidth = 420, MaxHeight = SystemParameters.WorkArea.Height - 16,
                 WindowStartupLocation = WindowStartupLocation.CenterScreen, Background = B("#FF262624"), Topmost = true
             };
-            var root = new StackPanel { Margin = new Thickness(18, 14, 18, 16) };
-            root.Children.Add(T("Server đang theo dõi", "#FFFFFFFF", 15, true));
+            var dock = new DockPanel { Margin = new Thickness(18, 14, 18, 16), LastChildFill = true };
+            var head = new StackPanel();
+            var root = new StackPanel();
+            head.Children.Add(T("Server đang theo dõi", "#FFFFFFFF", 15, true));
             var intro = T("Widget đăng nhập bằng SSH key (không lưu mật khẩu). Chưa có key thì bấm \"Thiết lập SSH key\" và nhập mật khẩu server một lần.", "#80FFFFFF", 11);
             intro.TextWrapping = TextWrapping.Wrap; intro.Margin = new Thickness(0, 4, 0, 0);
-            root.Children.Add(intro);
+            head.Children.Add(intro);
 
             settingsList = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
-            var scroll = settingsScroll = new ScrollViewer { Content = settingsList, MaxHeight = Math.Max(300, SystemParameters.WorkArea.Height - 420), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-            root.Children.Add(scroll);
+            var scroll = settingsScroll = new ScrollViewer { Content = settingsList, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
 
             var add = Btn("+ Thêm server", "#FF238636", "#FF2EA043", AddServer);
             add.Margin = new Thickness(0, 12, 0, 0);
@@ -1293,8 +1294,18 @@ if ($LASTEXITCODE -eq 0) {
             done.HorizontalAlignment = HorizontalAlignment.Right; done.Margin = new Thickness(0, 14, 0, 0);
             root.Children.Add(done);
 
-            w.Content = root;
-            w.Closed += delegate { settingsWin = null; settingsList = null; settingsScroll = null; settingsColsCombo = null; settingsStatus.Clear(); };
+            // title on top, settings and buttons at the bottom, the list in between takes what is left
+            // and scrolls: so the window can be resized by dragging (its edges or the grip)
+            DockPanel.SetDock(head, Dock.Top); DockPanel.SetDock(root, Dock.Bottom);
+            dock.Children.Add(head); dock.Children.Add(root); dock.Children.Add(scroll);
+            w.Content = dock;
+            // growing with the list (SizeToContent) must not push the bottom off the screen
+            w.SizeChanged += delegate
+            {
+                var wa = SystemParameters.WorkArea;
+                if (w.Top + w.ActualHeight > wa.Bottom) w.Top = Math.Max(wa.Top, wa.Bottom - w.ActualHeight);
+            };            // smallest height: everything but the list, plus about two lines of it
+            w.ContentRendered += delegate { w.MinHeight = Math.Min(w.ActualHeight, (w.ActualHeight - dock.ActualHeight) + dock.Margin.Top + dock.Margin.Bottom + head.ActualHeight + root.ActualHeight + 90); };            w.Closed += delegate { settingsWin = null; settingsList = null; settingsScroll = null; settingsColsCombo = null; settingsStatus.Clear(); };
             settingsWin = w;
             RebuildSettings();
             w.Show();
