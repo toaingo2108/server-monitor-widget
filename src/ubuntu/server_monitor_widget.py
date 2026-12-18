@@ -2987,6 +2987,18 @@ class Widget(Gtk.Window):
         self.area.queue_draw()
         self.rebuild_settings()
 
+    def move_server(self, s, delta):
+        if s not in self.servers:
+            return
+        i = self.servers.index(s)
+        j = i + delta
+        if not 0 <= j < len(self.servers):
+            return
+        self.servers.insert(j, self.servers.pop(i))
+        self.save_settings()
+        self.area.queue_draw()
+        self.rebuild_settings()
+
     def server_edited(self, s, connection):
         """A field changed in the settings window: save at once; re-check shortly after typing stops."""
         self.save_settings()
@@ -3197,6 +3209,15 @@ class Widget(Gtk.Window):
         b_del.get_style_context().add_class("destructive-action")
         b_del.connect("clicked", lambda *_: self.remove_server(s))
         top.pack_start(b_del, False, False, 0)
+        # change the order (widget and top bar follow it)
+        idx = self.servers.index(s) if s in self.servers else 0
+        for label, delta, tip, off in (("▲", -1, "Chuyển lên trên", idx <= 0),
+                                       ("▼", 1, "Chuyển xuống dưới", idx >= len(self.servers) - 1)):
+            b_mv = Gtk.Button(label=label)
+            b_mv.set_tooltip_text(tip)
+            b_mv.set_sensitive(not off)
+            b_mv.connect("clicked", lambda _b, d=delta: self.move_server(s, d))
+            top.pack_start(b_mv, False, False, 0)
         box.pack_start(top, False, False, 0)
 
         grid = Gtk.Grid(column_spacing=8, row_spacing=6)

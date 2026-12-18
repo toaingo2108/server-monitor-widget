@@ -1165,6 +1165,17 @@ if ($LASTEXITCODE -eq 0) {
             UpdateUI();
         }
 
+        void MoveServer(Server s, int delta)
+        {
+            int i = servers.IndexOf(s), j = i + delta;
+            if (i < 0 || j < 0 || j >= servers.Count) return;
+            servers.RemoveAt(i);
+            servers.Insert(j, s);
+            SaveSettings();
+            RebuildSettings();
+            UpdateUI();
+        }
+
         void ConfigChanged(Server s)
         {
             s.ResetState();
@@ -1400,6 +1411,16 @@ if ($LASTEXITCODE -eq 0) {
             ((TextBlock)del.Child).Foreground = B("#FFFF8A8D");
             del.ToolTip = "Bỏ theo dõi server này (không đụng gì tới server)";
             btns.Children.Add(del);
+            // change the order (widget, tray and this list follow it)
+            int idx = servers.IndexOf(s);
+            var up = SmallBtn("▲", delegate { MoveServer(s, -1); });
+            up.ToolTip = "Chuyển lên trên"; up.Padding = new Thickness(7, 3, 7, 4);
+            if (idx <= 0) { up.IsEnabled = false; up.Opacity = 0.3; }
+            btns.Children.Add(up);
+            var down = SmallBtn("▼", delegate { MoveServer(s, 1); });
+            down.ToolTip = "Chuyển xuống dưới"; down.Padding = new Thickness(7, 3, 7, 4);
+            if (idx >= servers.Count - 1) { down.IsEnabled = false; down.Opacity = 0.3; }
+            btns.Children.Add(down);
             sp.Children.Add(btns);
 
             cardB.Child = sp;
